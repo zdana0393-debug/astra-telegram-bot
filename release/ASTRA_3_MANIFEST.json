@@ -2,8 +2,8 @@
   "version": "3.0.0-rc.1",
   "schema_objects": 359,
   "base": "579ec8472ad06bfed86f0acc973585c393262122fa7e2840865a3a76d01ad803",
-  "worker_sha256": "271fbce7f6eafed54c4bd7334f18dc6bf65c99f82d936ee31f3c546f37d6d72e",
+  "worker_sha256": "9ac306e503f7f3438c62a52bcf02c13953e744c5861d86bc4d423f31f42e2f68",
   "migration_sha256": "374c329a40ccc289c17226e5cdc7edf64535aededa5719fd9bc053b2454a6643",
-  "bytes": 5278276,
-  "gzip_bytes": 1917594
+  "bytes": 5282300,
+  "gzip_bytes": 1918707
 }

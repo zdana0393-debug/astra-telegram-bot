@@ -70,11 +70,11 @@ export function statementBudget3(sql) {
   return { statements: statements.length, max_statement_bytes: maxBytes };
 }
 
-export function integrity3(vault=false) {
+export function integrity3(vault=false,objects=null) {
   const baseline = schema251();
   const { full } = schema3();
   let n = 0;
-  const core = integrity251({ ...baseline, objects: vault?schema34(full):full })
+  const core = integrity251({ ...baseline, objects: objects??(vault?schema34(full):full) })
     .replace("name<>'_cf_KV'",appTables3)
     .replace("SELECT 'schema251/count' check_name", "SELECT 'schema3/count' check_name")
     .replaceAll("SELECT 'schema251/ddl' check_name", () => "SELECT 'schema3/ddl/" + (++n) + "' check_name");

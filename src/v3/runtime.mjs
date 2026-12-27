@@ -1,4 +1,4 @@
-import {store3,cleanup3} from './store.mjs';
+import {store3,cleanup3,reportPrices,paidNatal,friendly35} from './store.mjs';
 import {moon,natal,parseBirth,birthHelp} from './sky.mjs';
 import {questions,describe,collectible} from './personal.mjs';
 import {topics,team,regulations} from './editorial.mjs';
@@ -26,6 +26,7 @@ const now=()=>Math.floor(Date.now()/1000);
 const stale='Эта кнопка больше не действует. Откройте текущую анкету или найдите готовый материал в досье.';
 const key=d=>d.id+':'+d.version;
 const cancel=d=>[btn('Отменить','v:cancel:'+d.id)];
+const cancelFor=(d,target)=>[btn('Отменить и открыть раздел','v:cancel:'+d.id+':'+target)];
 const nav=(route,page,more)=>[
   ...(page?[btn('‹ Новее',route+(page-1))]:[]),...(more?[btn('Старее ›',route+(page+1))]:[])
 ];
@@ -96,13 +97,15 @@ export function create3(host){
       if(!r||!await user.readable(r))return outdated();
       const rows=[];
       if(r.kind==='pair'&&!r.saved)rows.push([btn('Сохранить в досье','v:save:'+r.saveToken)]);
-      if(enabled(env)&&r.kind==='natal'&&r.price===55&&r.created_at+86400>now()&&!r.correctionOf&&!r.corrected)
+      if(enabled(env)&&r.kind==='natal'&&paidNatal(r.price)&&r.created_at+86400>now()&&!r.correctionOf&&!r.corrected)
         rows.push([btn('Исправить данные','v:fix:'+r.id)]);
       rows.push([btn('Все результаты','v:list:0')]);
       return host.send(env,id,r.text,rows,'dossier');
     };
     async function quote(d){
       if(!d)return outdated();
+      if(d.stalePrice)return show('Предложение изменилось','Списания не было. Заполните анкету ещё раз, чтобы получить новое предложение.',
+        [cancelFor(d,d.kind),cancel(d)],'self');
       return show(title(d),['К оплате · '+d.price+' ✨','Баланс · '+user.balance+' ✨',
         d.kind==='pair'&&!d.save?'Новый отчёт доступен 24 часа. Повтор в этот срок его не продлевает. Сохранённый отчёт остаётся в досье до /delete.':'Результат останется в досье до /delete.',
         d.correctionOf?'Одно бесплатное исправление в течение 24 часов.':'Повтор того же материала бесплатен.',
@@ -131,33 +134,65 @@ export function create3(host){
       [btn('Активность','dossier:economy'),btn('История пыли','dossier:history')],
       [btn('Часовой пояс','v:zone'),btn('Уведомления','notifications')],[btn('Мои данные','privacy')]]);
     if(route==='v:zone')return show('Часовой пояс',user.zone+'\nДата · '+day+'\n\nПояс задаёт дату прогноза, Луны и карты дня. Менять его можно раз в 7 дней. После переезда новый дневной бонус может подождать до 20 часов от предыдущего. Время утренней рассылки и журнала — московское.\n\nДругой пояс можно задать командой /zone Europe/Paris.',pairs(zones.map((z,i)=>btn(z,'v:z:'+i))),'dossier');
+    if(friendly35&&/^v:z:/.test(route)){
+      const choice=/^v:z:(\d{1,2})(?::(\d{10}):([a-f0-9]{20}))?$/.exec(route);
+      const zone=choice&&zones[Number(choice[1])];
+      if(!q||!zone)return outdated();
+      if(zone===user.zone)return show('Часовой пояс',zone+' уже выбран.',[],'settings35');
+      const until=choice[2]?Number(choice[2]):now()+600;
+      const seal=(await digest(env,['zone',user.generation,user.zone,zone,until])).slice(0,20);
+      if(!choice[2])return show('Сменить часовой пояс?',user.zone+' → '+zone+'\n\nСледующая смена возможна через 7 дней. Дата подарка и гороскопа будет считаться по новому поясу.',
+        [[btn('Подтвердить смену','v:z:'+choice[1]+':'+until+':'+seal)],[btn('Отмена','settings35')]],'v:zone');
+      if(until<now()||seal!==choice[3])return show('Часовой пояс','Подтверждение устарело. Выберите пояс заново.',[],'v:zone');
+      return setZone(env,user,zone);
+    }
     if(/^v:z:\d{1,2}$/.test(route))return setZone(env,user,zones[Number(route.split(':')[2])]);
     if(route==='v:resume')return question(await user.draft());
+    const canFix=async token=>{
+      const r=await user.result(token,true);
+      return r?.kind==='natal'&&!r.corrected&&paidNatal(r.price)&&r.created_at+86400>now();
+    };
+    const switchDraft=friendly35&&/^v:cancel:([a-f0-9]{24}):(portrait|pair|natal|[a-f0-9]{24})$/.exec(route);
+    if(switchDraft){
+      const [,token,target]=switchDraft;
+      const correction=target.length===24;
+      if(!q||(target==='natal'||correction)&&!enabled(env)||correction&&!await canFix(target))return outdated();
+      if(!await user.cancel(token))return outdated();
+      // Reopen the requested consent screen. The longest Telegram callback
+      // (draft ID + correction receipt ID) uses exactly 64 ASCII bytes.
+      return page(env,id,correction?'v:fix:'+target:'v:'+target,q);
+    }
     if(/^v:cancel:[a-f0-9]{24}$/.test(route)){
       if(!await user.cancel(route.slice(9)))return outdated();
       return show('Анкета закрыта','Черновик удалён. Готовые материалы доступны в досье.',[],'self');
     }
-    if(route==='v:portrait')return show('Символический портрет','Шесть вопросов о привычках. Базовый вариант бесплатен. В расширенном есть альтернативные акценты и подробный разбор.\n\nНачиная анкету, вы разрешаете обработать ответы и знак для портрета. Новый черновик заменит прежний. На заполнение и подтверждение есть 30 минут. Готовый текст хранится до /delete.',[
-      [btn('Начать бесплатно','v:begin:portrait:0')],[btn('Подробный · 12 ✨','v:begin:portrait:1')],[btn('Мои результаты','v:list:0')]],'self','portrait');
-    if(route==='v:pair')return show('Совместимость','О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на замену текущего черновика и обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. За расширение тех же ответов после базового отчёта — 8 ✨.',[
-      [btn('Начать · 14 ✨','v:begin:pair:0')],[btn('Подробный · 22 ✨','v:begin:pair:1')],[btn('Мои результаты','v:list:0')]],'self','pair');
+    if(route==='v:portrait')return show('Символический портрет','Шесть вопросов о привычках. Базовый вариант бесплатен. В расширенном есть альтернативные акценты и подробный разбор.\n\nНачиная анкету, вы разрешаете обработать ответы и знак для портрета. '+(friendly35?'':'Новый черновик заменит прежний. ')+'На заполнение и подтверждение есть 30 минут. Готовый текст хранится до /delete.',[
+      [btn('Начать бесплатно','v:begin:portrait:0')],[btn('Подробный · '+reportPrices.portrait+' ✨','v:begin:portrait:1')],[btn('Мои результаты','v:list:0')]],'self','portrait');
+    if(route==='v:pair')return show('Совместимость','О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на '+(friendly35?'':'замену текущего черновика и ')+'обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. За расширение тех же ответов после базового отчёта — 8 ✨.'+
+      (reportPrices.pair===12?' Если базовый отчёт стоил 14 ✨, доплата составит 6 ✨.':''),[
+      [btn('Начать · '+reportPrices.pair+' ✨','v:begin:pair:0')],[btn('Подробный · '+reportPrices.fullPair+' ✨','v:begin:pair:1')],[btn('Мои результаты','v:list:0')]],'self','pair');
     if(route==='v:natal'||/^v:fix:[a-f0-9]{24}$/.test(route)){
       if(!enabled(env))return show('Натальная карта','Расчёты проходят проверку. Ввод данных и покупка закрыты. Ранее сохранённые карты можно открыть в досье.',[[btn('Результаты','v:list:0')]],'dossier');
       const fix=route.startsWith('v:fix:')?route.slice(6):'';
-      if(fix){const r=await user.result(fix,true);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
-      return show('Натальная карта','Положения планет, ASC, MC, дома Whole Sign и аспекты. Нужны точное местное время, дата, координаты и часовой пояс. Проверьте ввод до подтверждения. Одна поправка в течение суток бесплатна.\n\nНачав, вы разрешаете расчёт и замену текущего черновика. В D1 сохраняются текст карты и защищённый отпечаток до /delete. Исходную строку рождения в D1 не пишем. Подробности в /privacy.',[
-        [btn(fix?'Согласен · исправить':'Согласен · расчёт за 55 ✨','v:begin:natal:0'+(fix?':'+fix:''))],[btn('Мои результаты','v:list:0')]],'dossier','natal');
+      if(fix&&!await canFix(fix))return outdated();
+      return show('Натальная карта','Положения планет, ASC, MC, дома Whole Sign и аспекты. Нужны точное местное время, дата, координаты и часовой пояс. Проверьте ввод до подтверждения. Одна поправка в течение суток бесплатна.\n\nНачав, вы разрешаете расчёт'+(friendly35?'':' и замену текущего черновика')+'. В D1 сохраняются текст карты и защищённый отпечаток до /delete. Исходную строку рождения в D1 не пишем. Подробности в /privacy.',[
+        [btn(fix?'Согласен · исправить':'Согласен · расчёт за '+reportPrices.natal+' ✨','v:begin:natal:0'+(fix?':'+fix:''))],[btn('Мои результаты','v:list:0')]],'dossier','natal');
     }
     const begin=/^v:begin:(portrait|pair|natal):([01])(?::([a-f0-9]{24}))?$/.exec(route);
     if(begin){
       const [,kind,ext,fix]=begin;
       if(!q||kind==='natal'&&(!enabled(env)||ext!=='0')||fix&&kind!=='natal')return outdated();
-      if(fix){const r=await user.result(fix,true);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
+      if(fix&&!await canFix(fix))return outdated();
       let draft;
       try{draft=await user.begin(kind,{extended:ext==='1',answers:[],correctionOf:fix||null});}
       catch(error){
         if(String(error?.message).includes('ASTRA3_STALE'))return outdated();
         throw error;
+      }
+      if(!draft&&friendly35){
+        const active=await user.draft();
+        if(active)return show('Уже есть открытая анкета','Можно продолжить анкету «'+kindName[active.kind]+'» или отменить её и открыть раздел «'+kindName[kind]+'». При отмене данные анкеты удалятся.',
+          [[btn('Продолжить текущую','v:resume')],cancelFor(active,fix||kind)],'self');
       }
       return draft?question(draft):show('Хранилище временно недоступно','Списания нет. Готовые результаты доступны в досье.',[],'dossier');
     }
@@ -168,6 +203,7 @@ export function create3(host){
       const d=await user.draft(token);
       if(action==='ok'&&!n){
         if(d?.kind==='natal'&&!enabled(env))return outdated();
+        if(d?.stalePrice)return quote(d);
         const {status,result}=await user.confirm(token,Number(ver));
         if(result)return native(result);
         if(status==='funds')return show('Не хватает пыли','Списания не было. Вернитесь к анкете после пополнения.',[[btn('Пыль','dust'),btn('К анкете','v:resume')]],'self');

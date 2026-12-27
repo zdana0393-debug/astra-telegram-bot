@@ -64,6 +64,12 @@ export function security3(){
   const vault=fs.readFileSync(join(root,'release/ASTRA_3_VAULT.js'));
   releasePolicy3(vault,json('release/ASTRA_3_VAULT.json'));
   ensure(vault.includes('Astra3.correctKey(env)')&&vault.includes('data_vault_ready:true'),'VAULT_BUILD');
+  const current=json('release/ASTRA_3_FRIENDLY.json');
+  const friendly=fs.readFileSync(join(root,'release/ASTRA_3_FRIENDLY.js'));
+  releasePolicy3(friendly,current);
+  ensure(friendly.includes('Astra3.correctKey(env)')&&friendly.includes('friendly_economy:true,')&&current.schema===35,'FRIENDLY_BUILD');
+  for(const [field,path] of [['migration','migrations/0035_friendly.sql'],['rollback','release/ASTRA_3_ROLLBACK_0035.sql'],['audit','scripts/check_integrity_astra35.sql']])
+    ensure(current[field+'_sha256']===sha(fs.readFileSync(join(root,path))),'SQL_DIGEST');
   ensure(manifest.migration_sha256===sha(fs.readFileSync(join(root,'migrations/0033_astra3.sql'))),'MIGRATION_DIGEST');
   return files.length;
 }

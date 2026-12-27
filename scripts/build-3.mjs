@@ -41,7 +41,8 @@ export function schema3(){
     return {full,extra};
   }finally{db.close();}
 }
-export async function build3({vault=false}={}){
+export async function build3({vault=false,friendly=false}={}){
+  if(friendly&&!vault)throw Error('ENCRYPTION_REQUIRED');
   const base=await build251(),patch=await buildWebhook251();
   if(base.package_sha256!==JSON.parse(read('release/ASTRA_2_5_1_PATCH.json')).package_sha256 ||
      patch.package_sha256!==JSON.parse(read('release/ASTRA_2_5_1_WEBHOOK_PATCH.json')).package_sha256)
@@ -49,6 +50,7 @@ export async function build3({vault=false}={}){
   let code=applyWebhook251(apply251(publicParent251(),base),patch);
   const {extra,full}=schema3();
   const added=await build({absWorkingDir:root,entryPoints:['src/v3/runtime.mjs'],bundle:true,platform:'browser',
+    define:{ASTRA_FRIENDLY35:String(friendly)},
     format:'iife',globalName:'Astra3',target:'es2022',charset:'utf8',legalComments:'eof',write:false});
   const once=(from,to)=>{
     if(code.split(from).length!==2)throw Error('AMBIGUOUS_BUILD_ANCHOR '+from.slice(0,75));
@@ -59,7 +61,7 @@ export async function build3({vault=false}={}){
   // Text-only Tarot works without a registry. Private build may inject its verified deck offline.
   once(registryLiteral251(code).text,'null');
   once("const VERSION = 'ASTRA-2.5.1-stars-admin-webhook';","const VERSION = 'ASTRA-3.0.0-rc.1';");
-  const newer=vault?schema34(full):full;
+  const newer=friendly?(await import('./lib/schema35.mjs')).schema35(schema34(full)):vault?schema34(full):full;
   const delta=newer.filter(o=>!full.some(b=>b.name===o.name&&b.sql===o.sql)||extra.some(e=>e.name===o.name));
   const replaced=delta.filter(o=>!o.name.startsWith('astra3_')).map(o=>o.name);
   const filter=vault?'.filter(o=>!'+JSON.stringify(replaced)+'.includes(o.name))':'';
@@ -145,6 +147,11 @@ export async function build3({vault=false}={}){
     once("В досье хранятся часовой пояс, результаты и коллекция.","Знак, часовой пояс, ответы анкет, тексты персональных отчётов и купленных прогнозов зашифрованы в базе. Telegram ID, операции, время и коллекция нужны для работы бота и хранятся отдельно от этих текстов.");
   }
   code=vault?'// Astra 3.0 RC1 | encrypted 0034 only | see docs/ASTRA_3_VAULT.md\n'+code:'// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;
+  if(friendly){
+    const {rewardsUI35}=await import('./lib/rewards-ui35.mjs');
+    const {navigation35}=await import('./lib/navigation35.mjs');
+    code=navigation35(rewardsUI35(code)).replace('encrypted 0034 only | see docs/ASTRA_3_VAULT.md','encrypted 0035 | see docs/ASTRA_3_ECONOMY.md');
+  }
   const stats={version:'3.0.0-rc.1',schema_objects:newer.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),
     gzip_bytes:gzipSync(code).length};

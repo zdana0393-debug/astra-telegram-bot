@@ -27169,6 +27169,9 @@ var Astra3 = (() => {
   }
 
   // src/v3/store.mjs
+  var friendly35 = false;
+  var reportPrices = Object.freeze(friendly35 ? { portrait: 10, pair: 12, fullPair: 20, natal: 49 } : { portrait: 12, pair: 14, fullPair: 22, natal: 55 });
+  var paidNatal = (price) => price === 55 || price === reportPrices.natal;
   var kinds = /* @__PURE__ */ new Set(["portrait", "pair", "natal"]);
   var validId = (id) => typeof id === "string" && /^[0-9a-f]{24}$/.test(id);
   var validVersion = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 64;
@@ -27197,6 +27200,7 @@ var Astra3 = (() => {
       kind: row.kind,
       version: row.version,
       data: JSON.parse(await openData(env, { ...row, ...owner }, row.data)),
+      ...row.stale_price ? { stalePrice: true } : {},
       expires_at: row.expires_at,
       sealed: !!row.sealed,
       extended: !!row.extended,
@@ -27221,7 +27225,7 @@ var Astra3 = (() => {
       corrected: !!row.corrected
     };
   }
-  var liveQuote = "FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?";
+  var liveQuote = "FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?" + (friendly35 ? " AND price=due" : "");
   var confirmSQL = (verified) => `INSERT INTO astra3_results
  (telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,expires_at,correction_of)
  SELECT telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,
@@ -27275,18 +27279,21 @@ var Astra3 = (() => {
       if (!await canGrow()) return null;
       const token3 = newId();
       const encoded = await sealData(env, { ...owner, id: token3, kind, version: 0 }, dataJSON(data));
+      const replaceable = friendly35 ? "WHERE astra3_drafts.expires_at<=unixepoch() OR astra3_drafts.sign<>excluded.sign" : "";
       const row = await writeOne(owned2(`INSERT INTO astra3_drafts
       (telegram_id,generation,sign,id,kind,data,started_update,version,expires_at)
       VALUES(?,?,?,?,?,?,?,0,unixepoch()+1800)
       ON CONFLICT(telegram_id) DO UPDATE SET sign=excluded.sign,id=excluded.id,kind=excluded.kind,
        data=excluded.data,started_update=excluded.started_update,version=0,expires_at=excluded.expires_at,sealed=0,extended=0,saved=0,
        price=0,fingerprint=NULL,snapshot=NULL,correction_of=NULL,key_tag=NULL
-      RETURNING ` + draftFields, storedSign, token3, kind, encoded, currentUpdate()));
+      ${replaceable} RETURNING ` + draftFields, storedSign, token3, kind, encoded, currentUpdate()));
       return draftView(env, owner, row);
     }
     async function draft(token3 = null) {
       if (token3 !== null && !validId(token3)) return null;
-      return draftView(env, owner, await owned2("SELECT " + draftFields + ` FROM astra3_drafts
+      const stalePrice = friendly35 ? `,sealed=1 AND NOT EXISTS(SELECT 1 FROM astra3_quotes q
+      WHERE q.id=astra3_drafts.id AND q.price=q.due) AS stale_price` : "";
+      return draftView(env, owner, await owned2("SELECT " + draftFields + stalePrice + ` FROM astra3_drafts
       WHERE telegram_id=? AND generation=? AND sign=? AND (id=? OR ? IS NULL)
        AND expires_at>unixepoch() AND started_update<?`, storedSign, token3, token3, currentUpdate()).first());
     }
@@ -27325,14 +27332,19 @@ var Astra3 = (() => {
       if (correctionOf !== null) {
         if (prior.length || !await owned2(
           `SELECT 1 FROM astra3_results r
-        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price=55
+        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,?)
          AND r.created_at+86400>unixepoch() AND NOT EXISTS(SELECT 1 FROM astra3_results WHERE correction_of=r.id)`,
-          correctionOf
+          correctionOf,
+          reportPrices.natal
         ).first()) return null;
       } else if (!prior.some((r) => r.extended === Number(extended))) {
-        if (current.kind === "portrait") price = extended ? 12 : 0;
-        if (current.kind === "natal") price = 55;
-        if (current.kind === "pair") price = extended ? prior.some((r) => r.price === 14) ? 8 : 22 : prior.length ? 0 : 14;
+        if (current.kind === "portrait") price = extended ? reportPrices.portrait : 0;
+        if (current.kind === "natal") price = reportPrices.natal;
+        if (current.kind === "pair") {
+          const paid = prior.find((r) => r.extended === 0)?.price;
+          if (paid !== void 0 && paid !== 14 && paid !== reportPrices.pair) return null;
+          price = extended ? reportPrices.fullPair - (paid ?? 0) : prior.length ? 0 : reportPrices.pair;
+        }
       }
       const snapshot = await sealSnapshot(env, { ...owner, kind: current.kind, extended, fingerprint }, text);
       const row = await writeOne(sql(
@@ -31147,6 +31159,7 @@ ${[
   var stale = "Эта кнопка больше не действует. Откройте текущую анкету или найдите готовый материал в досье.";
   var key = (d) => d.id + ":" + d.version;
   var cancel = (d) => [btn("Отменить", "v:cancel:" + d.id)];
+  var cancelFor = (d, target) => [btn("Отменить и открыть раздел", "v:cancel:" + d.id + ":" + target)];
   var nav = (route, page2, more) => [
     ...page2 ? [btn("‹ Новее", route + (page2 - 1))] : [],
     ...more ? [btn("Старее ›", route + (page2 + 1))] : []
@@ -31227,13 +31240,19 @@ ${[
         if (!r || !await user.readable(r)) return outdated();
         const rows = [];
         if (r.kind === "pair" && !r.saved) rows.push([btn("Сохранить в досье", "v:save:" + r.saveToken)]);
-        if (enabled(env) && r.kind === "natal" && r.price === 55 && r.created_at + 86400 > now() && !r.correctionOf && !r.corrected)
+        if (enabled(env) && r.kind === "natal" && paidNatal(r.price) && r.created_at + 86400 > now() && !r.correctionOf && !r.corrected)
           rows.push([btn("Исправить данные", "v:fix:" + r.id)]);
         rows.push([btn("Все результаты", "v:list:0")]);
         return host.send(env, id, r.text, rows, "dossier");
       };
       async function quote(d) {
         if (!d) return outdated();
+        if (d.stalePrice) return show(
+          "Предложение изменилось",
+          "Списания не было. Заполните анкету ещё раз, чтобы получить новое предложение.",
+          [cancelFor(d, d.kind), cancel(d)],
+          "self"
+        );
         return show(title(d), [
           "К оплате · " + d.price + " ✨",
           "Баланс · " + user.balance + " ✨",
@@ -31272,31 +31291,56 @@ ${[
         [btn("Мои данные", "privacy")]
       ]);
       if (route === "v:zone") return show("Часовой пояс", user.zone + "\nДата · " + day + "\n\nПояс задаёт дату прогноза, Луны и карты дня. Менять его можно раз в 7 дней. После переезда новый дневной бонус может подождать до 20 часов от предыдущего. Время утренней рассылки и журнала — московское.\n\nДругой пояс можно задать командой /zone Europe/Paris.", pairs(zones.map((z, i) => btn(z, "v:z:" + i))), "dossier");
+      if (friendly35 && /^v:z:/.test(route)) {
+        const choice2 = /^v:z:(\d{1,2})(?::(\d{10}):([a-f0-9]{20}))?$/.exec(route);
+        const zone = choice2 && zones[Number(choice2[1])];
+        if (!q || !zone) return outdated();
+        if (zone === user.zone) return show("Часовой пояс", zone + " уже выбран.", [], "settings35");
+        const until = choice2[2] ? Number(choice2[2]) : now() + 600;
+        const seal2 = (await digest(env, ["zone", user.generation, user.zone, zone, until])).slice(0, 20);
+        if (!choice2[2]) return show(
+          "Сменить часовой пояс?",
+          user.zone + " → " + zone + "\n\nСледующая смена возможна через 7 дней. Дата подарка и гороскопа будет считаться по новому поясу.",
+          [[btn("Подтвердить смену", "v:z:" + choice2[1] + ":" + until + ":" + seal2)], [btn("Отмена", "settings35")]],
+          "v:zone"
+        );
+        if (until < now() || seal2 !== choice2[3]) return show("Часовой пояс", "Подтверждение устарело. Выберите пояс заново.", [], "v:zone");
+        return setZone(env, user, zone);
+      }
       if (/^v:z:\d{1,2}$/.test(route)) return setZone(env, user, zones[Number(route.split(":")[2])]);
       if (route === "v:resume") return question(await user.draft());
+      const canFix = async (token3) => {
+        const r = await user.result(token3, true);
+        return r?.kind === "natal" && !r.corrected && paidNatal(r.price) && r.created_at + 86400 > now();
+      };
+      const switchDraft = friendly35 && /^v:cancel:([a-f0-9]{24}):(portrait|pair|natal|[a-f0-9]{24})$/.exec(route);
+      if (switchDraft) {
+        const [, token3, target] = switchDraft;
+        const correction = target.length === 24;
+        if (!q || (target === "natal" || correction) && !enabled(env) || correction && !await canFix(target)) return outdated();
+        if (!await user.cancel(token3)) return outdated();
+        return page2(env, id, correction ? "v:fix:" + target : "v:" + target, q);
+      }
       if (/^v:cancel:[a-f0-9]{24}$/.test(route)) {
         if (!await user.cancel(route.slice(9))) return outdated();
         return show("Анкета закрыта", "Черновик удалён. Готовые материалы доступны в досье.", [], "self");
       }
-      if (route === "v:portrait") return show("Символический портрет", "Шесть вопросов о привычках. Базовый вариант бесплатен. В расширенном есть альтернативные акценты и подробный разбор.\n\nНачиная анкету, вы разрешаете обработать ответы и знак для портрета. Новый черновик заменит прежний. На заполнение и подтверждение есть 30 минут. Готовый текст хранится до /delete.", [
+      if (route === "v:portrait") return show("Символический портрет", "Шесть вопросов о привычках. Базовый вариант бесплатен. В расширенном есть альтернативные акценты и подробный разбор.\n\nНачиная анкету, вы разрешаете обработать ответы и знак для портрета. " + (friendly35 ? "" : "Новый черновик заменит прежний. ") + "На заполнение и подтверждение есть 30 минут. Готовый текст хранится до /delete.", [
         [btn("Начать бесплатно", "v:begin:portrait:0")],
-        [btn("Подробный · 12 ✨", "v:begin:portrait:1")],
+        [btn("Подробный · " + reportPrices.portrait + " ✨", "v:begin:portrait:1")],
         [btn("Мои результаты", "v:list:0")]
       ], "self", "portrait");
-      if (route === "v:pair") return show("Совместимость", "О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на замену текущего черновика и обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. За расширение тех же ответов после базового отчёта — 8 ✨.", [
-        [btn("Начать · 14 ✨", "v:begin:pair:0")],
-        [btn("Подробный · 22 ✨", "v:begin:pair:1")],
+      if (route === "v:pair") return show("Совместимость", "О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на " + (friendly35 ? "" : "замену текущего черновика и ") + "обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. За расширение тех же ответов после базового отчёта — 8 ✨." + (reportPrices.pair === 12 ? " Если базовый отчёт стоил 14 ✨, доплата составит 6 ✨." : ""), [
+        [btn("Начать · " + reportPrices.pair + " ✨", "v:begin:pair:0")],
+        [btn("Подробный · " + reportPrices.fullPair + " ✨", "v:begin:pair:1")],
         [btn("Мои результаты", "v:list:0")]
       ], "self", "pair");
       if (route === "v:natal" || /^v:fix:[a-f0-9]{24}$/.test(route)) {
         if (!enabled(env)) return show("Натальная карта", "Расчёты проходят проверку. Ввод данных и покупка закрыты. Ранее сохранённые карты можно открыть в досье.", [[btn("Результаты", "v:list:0")]], "dossier");
         const fix = route.startsWith("v:fix:") ? route.slice(6) : "";
-        if (fix) {
-          const r = await user.result(fix, true);
-          if (r?.kind !== "natal" || r.corrected || r.price !== 55 || r.created_at + 86400 <= now()) return outdated();
-        }
-        return show("Натальная карта", "Положения планет, ASC, MC, дома Whole Sign и аспекты. Нужны точное местное время, дата, координаты и часовой пояс. Проверьте ввод до подтверждения. Одна поправка в течение суток бесплатна.\n\nНачав, вы разрешаете расчёт и замену текущего черновика. В D1 сохраняются текст карты и защищённый отпечаток до /delete. Исходную строку рождения в D1 не пишем. Подробности в /privacy.", [
-          [btn(fix ? "Согласен · исправить" : "Согласен · расчёт за 55 ✨", "v:begin:natal:0" + (fix ? ":" + fix : ""))],
+        if (fix && !await canFix(fix)) return outdated();
+        return show("Натальная карта", "Положения планет, ASC, MC, дома Whole Sign и аспекты. Нужны точное местное время, дата, координаты и часовой пояс. Проверьте ввод до подтверждения. Одна поправка в течение суток бесплатна.\n\nНачав, вы разрешаете расчёт" + (friendly35 ? "" : " и замену текущего черновика") + ". В D1 сохраняются текст карты и защищённый отпечаток до /delete. Исходную строку рождения в D1 не пишем. Подробности в /privacy.", [
+          [btn(fix ? "Согласен · исправить" : "Согласен · расчёт за " + reportPrices.natal + " ✨", "v:begin:natal:0" + (fix ? ":" + fix : ""))],
           [btn("Мои результаты", "v:list:0")]
         ], "dossier", "natal");
       }
@@ -31304,16 +31348,22 @@ ${[
       if (begin) {
         const [, kind, ext, fix] = begin;
         if (!q || kind === "natal" && (!enabled(env) || ext !== "0") || fix && kind !== "natal") return outdated();
-        if (fix) {
-          const r = await user.result(fix, true);
-          if (r?.kind !== "natal" || r.corrected || r.price !== 55 || r.created_at + 86400 <= now()) return outdated();
-        }
+        if (fix && !await canFix(fix)) return outdated();
         let draft;
         try {
           draft = await user.begin(kind, { extended: ext === "1", answers: [], correctionOf: fix || null });
         } catch (error) {
           if (String(error?.message).includes("ASTRA3_STALE")) return outdated();
           throw error;
+        }
+        if (!draft && friendly35) {
+          const active = await user.draft();
+          if (active) return show(
+            "Уже есть открытая анкета",
+            "Можно продолжить анкету «" + kindName[active.kind] + "» или отменить её и открыть раздел «" + kindName[kind] + "». При отмене данные анкеты удалятся.",
+            [[btn("Продолжить текущую", "v:resume")], cancelFor(active, fix || kind)],
+            "self"
+          );
         }
         return draft ? question(draft) : show("Хранилище временно недоступно", "Списания нет. Готовые результаты доступны в досье.", [], "dossier");
       }
@@ -31324,6 +31374,7 @@ ${[
         const d = await user.draft(token3);
         if (action === "ok" && !n) {
           if (d?.kind === "natal" && !enabled(env)) return outdated();
+          if (d?.stalePrice) return quote(d);
           const { status, result } = await user.confirm(token3, Number(ver));
           if (result) return native(result);
           if (status === "funds") return show("Не хватает пыли", "Списания не было. Вернитесь к анкете после пополнения.", [[btn("Пыль", "dust"), btn("К анкете", "v:resume")]], "self");

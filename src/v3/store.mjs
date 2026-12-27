@@ -5,6 +5,13 @@ import { validDay } from '../forecast/engine.mjs';
 import { resultKeyTag } from './guard.mjs';
 import { sealData, openData, sealSnapshot, openSnapshot, sealZone, openZone, openSign } from './payload.mjs';
 
+// The selected tariff must match the SQL view in this build's schema.
+export const friendly35 = typeof ASTRA_FRIENDLY35 !== 'undefined' && ASTRA_FRIENDLY35;
+export const reportPrices = Object.freeze(friendly35
+  ? {portrait:10,pair:12,fullPair:20,natal:49}
+  : {portrait:12,pair:14,fullPair:22,natal:55});
+export const paidNatal = price => price===55 || price===reportPrices.natal;
+
 const kinds = new Set(['portrait', 'pair', 'natal']);
 const validId = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
 const validVersion = v => Number.isSafeInteger(v) && v >= 0 && v <= 64;
@@ -33,6 +40,7 @@ async function draftView(env, owner, row) {
   return {
     id: row.id, kind: row.kind, version: row.version,
     data: JSON.parse(await openData(env, { ...row, ...owner }, row.data)),
+    ...(row.stale_price ? {stalePrice:true} : {}),
     expires_at: row.expires_at, sealed: !!row.sealed, extended: !!row.extended,
     save: !!row.saved, price: row.price, correctionOf: row.correction_of
   };
@@ -53,7 +61,8 @@ async function resultView(env, owner, row) {
 // quote and its price again before INSERT. The AFTER INSERT trigger debits and
 // records the ledger entry. ON CONFLICT only refreshes a previously paid
 // transient snapshot or promotes it to a saved one. It cannot debit the wallet.
-const liveQuote = 'FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?';
+const liveQuote = 'FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?'
+  + (friendly35 ? ' AND price=due' : '');
 const confirmSQL = verified => `INSERT INTO astra3_results
  (telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,expires_at,correction_of)
  SELECT telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,
@@ -113,19 +122,24 @@ export async function store3(env, telegramId) {
     if (!await canGrow()) return null;
     const token = newId();
     const encoded = await sealData(env,{...owner,id:token,kind,version:0},dataJSON(data));
+    // A concurrent start cannot replace a still usable draft. A sign change
+    // invalidates the old one, as in the draft() and confirm() predicates.
+    const replaceable = friendly35 ? 'WHERE astra3_drafts.expires_at<=unixepoch() OR astra3_drafts.sign<>excluded.sign' : '';
     const row = await writeOne(owned(`INSERT INTO astra3_drafts
       (telegram_id,generation,sign,id,kind,data,started_update,version,expires_at)
       VALUES(?,?,?,?,?,?,?,0,unixepoch()+1800)
       ON CONFLICT(telegram_id) DO UPDATE SET sign=excluded.sign,id=excluded.id,kind=excluded.kind,
        data=excluded.data,started_update=excluded.started_update,version=0,expires_at=excluded.expires_at,sealed=0,extended=0,saved=0,
        price=0,fingerprint=NULL,snapshot=NULL,correction_of=NULL,key_tag=NULL
-      RETURNING ` + draftFields, storedSign, token, kind, encoded, currentUpdate()));
+      ${replaceable} RETURNING ` + draftFields, storedSign, token, kind, encoded, currentUpdate()));
     return draftView(env,owner,row);
   }
 
   async function draft(token = null) {
     if (token !== null && !validId(token)) return null;
-    return draftView(env,owner,await owned('SELECT ' + draftFields + ` FROM astra3_drafts
+    const stalePrice = friendly35 ? `,sealed=1 AND NOT EXISTS(SELECT 1 FROM astra3_quotes q
+      WHERE q.id=astra3_drafts.id AND q.price=q.due) AS stale_price` : '';
+    return draftView(env,owner,await owned('SELECT ' + draftFields + stalePrice + ` FROM astra3_drafts
       WHERE telegram_id=? AND generation=? AND sign=? AND (id=? OR ? IS NULL)
        AND expires_at>unixepoch() AND started_update<?`, storedSign, token, token, currentUpdate()).first());
   }
@@ -159,13 +173,18 @@ export async function store3(env, telegramId) {
     let price = 0;
     if (correctionOf !== null) {
       if (prior.length || !await owned(`SELECT 1 FROM astra3_results r
-        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price=55
+        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,?)
          AND r.created_at+86400>unixepoch() AND NOT EXISTS(SELECT 1 FROM astra3_results WHERE correction_of=r.id)`,
-        correctionOf).first()) return null;
+        correctionOf,reportPrices.natal).first()) return null;
     } else if (!prior.some(r => r.extended === Number(extended))) {
-      if (current.kind === 'portrait') price = extended ? 12 : 0;
-      if (current.kind === 'natal') price = 55;
-      if (current.kind === 'pair') price = extended ? (prior.some(r => r.price === 14) ? 8 : 22) : (prior.length ? 0 : 14);
+      if (current.kind === 'portrait') price = extended ? reportPrices.portrait : 0;
+      if (current.kind === 'natal') price = reportPrices.natal;
+      if (current.kind === 'pair') {
+        // Credit the amount actually paid, including a pre-0035 base receipt.
+        const paid = prior.find(r => r.extended===0)?.price;
+        if (paid!==undefined && paid!==14 && paid!==reportPrices.pair) return null;
+        price = extended ? reportPrices.fullPair-(paid??0) : (prior.length ? 0 : reportPrices.pair);
+      }
     }
     const snapshot = await sealSnapshot(env,{...owner,kind:current.kind,extended,fingerprint},text);
     const row = await writeOne(sql(`UPDATE astra3_drafts SET data='{}',version=version+1,sealed=1,

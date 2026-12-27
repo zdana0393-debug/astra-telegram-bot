@@ -15,7 +15,10 @@ import { splitSQL30 } from './lib/sql30-bounds.mjs';
 const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
 const { Miniflare, Response, convertV4MiniflareOptions } = require('miniflare');
 const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
-const vault = process.argv.slice(2).includes('--vault');
+const friendly=process.argv.slice(2).includes('--friendly');
+const vault = friendly||process.argv.slice(2).includes('--vault');
+const chartCost=friendly?49:55;
+const newReading=friendly?'Новый расклад':'Новый вопрос';
 const fields = vault ? await import('../src/v3/payload.mjs') : null;
 const bindings = {
   ASTRA_BOT_TOKEN:'901:OFFLINE_NOT_REAL', ASTRA_TELEGRAM_TEST_MODE:'true',
@@ -29,6 +32,7 @@ const bindings = {
   ASTRA_NATAL_APPROVED:'SKY1_VALIDATED'
 };
 if (vault) bindings.ASTRA_DATA_KEY = randomBytes(32).toString('hex');
+if(friendly)bindings.ASTRA_ECONOMY_V2_ENABLED='true';
 
 const calls = [];
 let unexpected = 0;
@@ -36,7 +40,7 @@ let unexpected = 0;
 const scratch = mkdtempSync(file('.smoke3-'));
 const launch = () => new Miniflare({...convertV4MiniflareOptions({
   host:'127.0.0.1', port:0, modules:true,
-  scriptPath:file(vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
+  scriptPath:file(friendly?'release/ASTRA_3_FRIENDLY.js':vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
   compatibilityDate:'2026-11-03', bindings, d1Databases:['DB'],
   ratelimits:{ASTRA_RATE_LIMIT:{namespace_id:'38721402',simple:{limit:40,period:10}}},
   // No network fallback. Only the synthetic bot and test methods are accepted.
@@ -152,6 +156,15 @@ async function install(DB) {
     }
   }
   if (vault) await installVault(DB);
+  if(friendly){
+    const sql=path=>splitSQL30(readFileSync(file(path),'utf8'));
+    const install=async path=>DB.batch(sql(path).map(s=>DB.prepare(s)));
+    await install('migrations/0035_friendly.sql');
+    await install('release/ASTRA_3_ROLLBACK_0035.sql');
+    for(const s of sql('scripts/check_integrity_astra34.sql'))assert.equal((await DB.prepare(s).first()).violations,0);
+    await install('migrations/0035_friendly.sql');
+    console.log('Encrypted D1 0035 rollback and reinstall verified');
+  }
   return DB;
 }
 const id = 12;
@@ -241,10 +254,25 @@ try {
   assert.equal(status.rate_limit_ready,true);
   assert.equal(status.full_schema_ready,true);
   if (vault) assert.equal(status.data_vault_ready,true);
+  if (friendly) assert.equal(status.friendly_economy,true);
   assert.equal(status.stars_shop_enabled,false);
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
   await hook('sign:aries');
+  if(friendly){
+    const balance=()=>DB.prepare('SELECT balance FROM astra_users WHERE telegram_id=12').first('balance');
+    assert.equal(await balance(),3);
+    await hook('shell:gift');
+    await hook('shell:gift');
+    assert.equal(await balance(),5);
+    const menu=await hook('/start');
+    assert.equal(menu.reply_markup.keyboard.flat().length,8);
+    for(const route of ['shell:settings35','shell:history35','shell:self','shell:dust','shell:dossier','shell:assist35'])
+      assert.ok((await hook(route))?.reply_markup?.inline_keyboard?.flat().length);
+    await DB.prepare("UPDATE astra_patch26 SET enabled=1,start_day='2026-01-01' WHERE singleton=1").run();
+    await hook('/start');
+    assert.equal(await balance(),5,'cross-over must not pay twice');
+  }
   const invite=await hook('shell:invite');
   assert.match(invite.text,/\?start=a3_[a-zA-Z0-9_-]{59}$/);
   assert.equal(invite.protect_content,true);
@@ -259,7 +287,7 @@ try {
   // This exercises the older signed-screen transport in workerd itself.
   // Node fetch accepts redirect:'error' here but this edge runtime rejects it.
   assert.match((await hook('shell:tarot')).text,/Карта дня/);
-  assert.ok(signedButton('Новый вопрос'));
+  assert.ok(signedButton(newReading));
   assert.match((await hook('shell:v:moon')).text,/Europe\/Moscow.*[\s\S]*освещено/);
   assert.ok(calls.some(c => c.verb === 'sendPhoto' && c.body.valid), 'Missing lunar illustration');
   assert.match((await hook('/zone Asia/Irkutsk')).text,/Сохранено/);
@@ -278,7 +306,7 @@ try {
     assert.ok(JSON.parse(await fields.openData(bindings,row,row.data)));
   }
   const offer = await hook('/birth 2000-01-01 15:00 55.7558 37.6173 Europe/Moscow');
-  const key = offer.reply_markup.inline_keyboard.flat().find(b => b.text.includes('Подтвердить за 55'));
+  const key = offer.reply_markup.inline_keyboard.flat().find(b => b.text.includes('Подтвердить за '+chartCost));
   assert.ok(key);
   if (vault) {
     const row = await DB.prepare('SELECT * FROM astra3_drafts WHERE telegram_id=12').first();
@@ -299,8 +327,8 @@ try {
   const chart = await hook(key.callback_data);
   assert.match(chart.text,/Whole Sign/);
   assert.equal((await hook(key.callback_data)).text,chart.text);
-  assert.equal(await wallet(),before - 55);
-  assert.equal(await DB.prepare("SELECT count(*) AS n FROM astra_wallet_ledger WHERE reason='v3:natal' AND delta=-55").first('n'),1);
+  assert.equal(await wallet(),before - chartCost);
+  assert.equal(await DB.prepare("SELECT count(*) AS n FROM astra_wallet_ledger WHERE reason='v3:natal' AND delta=?").bind(-chartCost).first('n'),1);
   if (vault) {
     const row = await DB.prepare('SELECT * FROM astra3_results WHERE telegram_id=12').first();
     encrypted(row.snapshot);
@@ -308,7 +336,7 @@ try {
   }
   const beforeTarot = await wallet();
   await hook('shell:tarot');
-  await choose('Новый вопрос');
+  await choose(newReading);
   await choose('Общий вопрос');
   await choose('Три карты');
   const confirm = signedButton('Подтвердить');
@@ -330,6 +358,14 @@ try {
   assert.equal(await wallet(),beforeTarot-saved.price);
   assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_tarot25_purchases29 WHERE telegram_id=12').first('n'),1);
   if (vault) await checkForecast(DB,wallet);
+  if(friendly){
+    const checks=splitSQL30(readFileSync(file('scripts/check_integrity_astra35.sql'),'utf8'));
+    for (const sql of checks) {
+      const row=await DB.prepare(sql).first();
+      assert.equal(row?.violations,0,row?.check_name);
+    }
+    console.log('Verified 0035 after purchases',checks.length);
+  }
   assert.equal(await DB.prepare('SELECT sum(delta) AS n FROM astra_wallet_ledger WHERE telegram_id=12').first('n'),await wallet());
   console.log('Local signed Tarot, media, duplicate confirmation and free history OK');
   assert.equal(unexpected,0);
