@@ -14,3 +14,10 @@ private/
 *-private-art*
 *file-ids*.json
 __pycache__/
+node_modules/
+*.env
+.env*
+.dev.vars*
+*.sqlite*
+*.db
+.wrangler/

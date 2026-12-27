@@ -1,3 +1,4 @@
+import {tmpdir} from 'node:os';
 // Synthetic profiles/identities/media only. Every outbound request is intercepted.
 import fs from'node:fs';import path from'node:path';import{pathToFileURL}from'node:url';import{createHash}from'node:crypto';
 import{DatabaseSync,constants}from'node:sqlite';
@@ -6,13 +7,14 @@ import{cleanInstall25}from'../../scripts/build-astra25-clean.mjs';
 import{fakeBot25}from'../../scripts/lib/astra25-synthetic.mjs';
 import{configureFence26,approveFenceNotice26}from'../../src/task01/bonus.mjs';
 export{openTarot25,pick25,press25,screen25,sent25}from'../task04/upgrade-helpers.mjs';
-const dir=fs.mkdtempSync('/tmp/astra251-tests-'),file=path.join(dir,'worker.mjs');
+const dir=fs.mkdtempSync(tmpdir()+'/astra251-tests-'),file=path.join(dir,'worker.mjs');
 export const delta=await build251(),parent=publicParent251(),code=apply251(parent,delta),workerSHA=createHash('sha256').update(code).digest('hex');
-fs.writeFileSync(file,code,{mode:0o600});const bundle=process.env.ASTRA251_OFFLINE_BUNDLE;if(bundle&&!bundle.startsWith('/tmp/astra251-offline-'))throw Error('EXPLICIT_SYNTHETIC_OFFLINE_BUNDLE_REQUIRED');const{default:bot}=await import(pathToFileURL(bundle||file));export{bot};
+fs.writeFileSync(file,code,{mode:0o600});const bundle=process.env.ASTRA251_OFFLINE_BUNDLE;if(bundle&&!bundle.startsWith(tmpdir()+'/astra251-offline-'))throw Error('EXPLICIT_SYNTHETIC_OFFLINE_BUNDLE_REQUIRED');const{default:bot}=await import(pathToFileURL(bundle||file));export{bot};
 process.on('exit',()=>fs.rmSync(dir,{recursive:true,force:true}));
-export async function setup251({enrolled=false,denyPragma=true}={}){
+export async function setup251({enrolled=false,denyPragma=true,worker=bot,upgradeSQL=""}={}){
  const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(cleanInstall25().sql);db.exec(fs.readFileSync('migrations/0032_astra251.sql','utf8'));
- const fake=fakeBot25(db,{bot}),raw=fake.env.DB;let size=2000000,missingMeta=false;const trace=[];
+ if(upgradeSQL)db.exec(upgradeSQL);
+ const fake=fakeBot25(db,{bot:worker}),raw=fake.env.DB;let size=2000000,missingMeta=false;const trace=[];
  function statement(sql,args=[]){const st=raw.prepare(sql);if(args.length)st.bind(...args);const run=async(method,...a)=>{trace.push(sql);try{return await st[method](...a);}catch(e){trace.push({error:e.message,sql});throw e;}};return{bind(...values){return statement(sql,values);},first:(...a)=>run('first',...a),run:(...a)=>run('run',...a),_sync:()=>{trace.push(sql);return st._sync();},async all(){const r=await run('all');return{...r,...(missingMeta?{}:{meta:{size_after:size}})};}};}
  fake.env.DB={prepare:sql=>statement(sql),batch:statements=>raw.batch(statements)};
  Object.assign(fake.env,{ASTRA_BOT_TOKEN:'901:OFFLINE_NOT_REAL',ASTRA_TELEGRAM_TEST_MODE:'true',ASTRA_TAROT_ART_ENABLED:'true',ASTRA_FORECAST_COMPACT_START_DAY:'2026-01-01',ASTRA_BONUS_FENCE_KEY:'ASTRA251_SYNTHETIC_KEY_NOT_REAL_0123456789',ASTRA_BONUS_FENCE_NOTICE_ACK:'APPROVED_BONUS_FENCE_30_DAYS',ASTRA_TAROT25_ENABLED:'true',ASTRA_TAROT25_STORAGE_TEST_MODE:'true',ASTRA_TAROT25_INDEPENDENT_TEST_MODE:'true',ASTRA_ADMIN_BUILD_SHA256:workerSHA});
@@ -41,7 +43,7 @@ export async function setup251({enrolled=false,denyPragma=true}={}){
  const hash=createHash('sha256').update(token).digest('hex');
  db.prepare("UPDATE astra_owner251 SET state='pending',bot_id=901,build_sha256=?,parent_sha256=?,challenge_hash=?,expires_at=unixepoch()+900 WHERE singleton=1").run(workerSHA,PARENT_SHA251,hash);
  const c={db,fake,token,message,trace,denied:()=>denied,setSize:n=>size=n,setMissingMeta:v=>missingMeta=v,setFault:(method,code)=>fault=method?{method,code}:null,setTransactions:v=>transactions=v,
-  async health(){const r=await bot.fetch(new Request('https://synthetic.invalid/health'),fake.env);return{status:r.status,state:await r.json()};},
+  async health(){const r=await worker.fetch(new Request('https://synthetic.invalid/health'),fake.env);return{status:r.status,state:await r.json()};},
   async enroll(id=12){const u=message(id,'/owner_claim '+token);await fake.hook(u);const row=db.prepare('SELECT * FROM astra_owner251').get();if(row.owner_id!==id)throw Error('FIXTURE_ENROLL_FAILED');fake.env.ASTRA_OWNER_TELEGRAM_ID=String(id);return u;},
   close(){fake.close();db.close();}};
  if(enrolled)await c.enroll();return c;

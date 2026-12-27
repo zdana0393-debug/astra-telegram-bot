@@ -8,7 +8,7 @@ import {readOnlyStatements} from './migrate-tarot29-local.mjs';
 const ident=value=>'"'+value.replaceAll('"','""')+'"';
 const fileSHA=p=>sha25(fs.readFileSync(p));
 export function localPath25(p,{exists=true}={}){
- if(typeof p!=='string'||!path.isAbsolute(p)||/[\0:]/.test(p)||!/[.](?:sqlite|sqlite3|db)$/.test(p))stop25('EXPLICIT_ABSOLUTE_LOCAL_SQLITE_REQUIRED');
+ if(typeof p!=='string'||!path.isAbsolute(p)||(process.platform==='win32'?!/^[a-z]:\\[^:\0]+$/i.test(p):/[\0:]/.test(p))||!/[.](?:sqlite|sqlite3|db)$/.test(p))stop25('EXPLICIT_ABSOLUTE_LOCAL_SQLITE_REQUIRED');
  if(path.resolve(p)!==p||fs.realpathSync(path.dirname(p))!==path.dirname(p))stop25('PATH_ALIAS_NOT_ALLOWED');
  if(fs.existsSync(p)){const st=fs.lstatSync(p);if(st.isSymbolicLink()||!st.isFile()||st.nlink!==1)stop25('SYMLINK_OR_HARDLINK_NOT_ALLOWED');}
  else if(exists)stop25('SOURCE_NOT_FOUND');return p;
@@ -73,7 +73,8 @@ function options25(o){if(o.local_only!==true)stop25('LOCAL_ONLY_REQUIRED');local
 export function inspectUpgrade25(options){
  options25(options);const plan=loadPlan07(),db=new DatabaseSync(options.source,{readOnly:true});try{const index=identifyStage25(db,plan);validateDatabase25(db,index);return {local_only:true,read_only:true,input:options.source,output:options.output??null,source_stage:plan.stages[index].stage,plan_sha256:plan.plan_sha256,snapshot:readState25(db),compatibility:compatibilityPreview05(db),steps:plan.sources.slice(index+1),candidate:plan.candidate};}finally{db.close();}
 }
-function writeJSON(file,value){const tmp=file+'.'+randomUUID()+'.tmp';let fd;try{fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);const dir=fs.openSync(path.dirname(file),'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}}finally{if(fd!==null&&fd!==undefined)fs.closeSync(fd);if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
+function writeJSON(file,value){const tmp=file+'.'+randomUUID()+'.tmp';let fd;try{fd=fs.openSync(tmp,'wx',0o600);fs.writeFileSync(fd,JSON.stringify(value,null,2)+'\n');fs.fsyncSync(fd);fs.closeSync(fd);fd=null;fs.renameSync(tmp,file);if(process.platform==='win32')return; // Windows cannot open directories for fsync. File data was flushed before rename.
+const dir=fs.openSync(path.dirname(file),'r');try{fs.fsyncSync(dir);}finally{fs.closeSync(dir);}}finally{if(fd!==null&&fd!==undefined)fs.closeSync(fd);if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
 function acquire25(dir,output,resume){
  const lock=dir+'/lock.json',nonce=randomUUID();if(fs.existsSync(lock)){let old;try{old=JSON.parse(fs.readFileSync(lock,'utf8'));}catch{stop25('LOCK_UNVERIFIABLE');}
   if(!resume||old.kind!=='astra25-local-lock-v3'||old.output!==output||!Number.isInteger(old.pid))stop25('LOCK_HELD');
@@ -83,13 +84,13 @@ function acquire25(dir,output,resume){
  return ()=>{try{if(JSON.parse(fs.readFileSync(lock,'utf8')).nonce===nonce)fs.unlinkSync(lock);}catch{}};
 }
 async function verifiedBackup25(db,sourceState,dir){
- const backupPath=dir+'/baseline-backup.sqlite',restorePath=dir+'/restore-proof.sqlite';if(fs.existsSync(backupPath)||fs.existsSync(restorePath))stop25('BACKUP_ALREADY_EXISTS');
+ const backupPath=path.join(dir,'baseline-backup.sqlite'),restorePath=path.join(dir,'restore-proof.sqlite');if(fs.existsSync(backupPath)||fs.existsSync(restorePath))stop25('BACKUP_ALREADY_EXISTS');
  await backup(db,backupPath);fs.chmodSync(backupPath,0o600);const copy=new DatabaseSync(backupPath,{readOnly:true});try{if(readState25(copy).sha256!==sourceState.sha256||Object.values(copy.prepare('PRAGMA integrity_check').get())[0]!=='ok'||copy.prepare('PRAGMA foreign_key_check').all().length)stop25('BACKUP_VERIFICATION_FAILED');}finally{copy.close();}
  fs.copyFileSync(backupPath,restorePath,fs.constants.COPYFILE_EXCL);fs.chmodSync(restorePath,0o600);const restored=new DatabaseSync(restorePath,{readOnly:true});try{if(fileSHA(restorePath)!==fileSHA(backupPath)||readState25(restored).sha256!==sourceState.sha256)stop25('RESTORE_VERIFICATION_FAILED');}finally{restored.close();}
  return {verified:true,backup_path:backupPath,restore_path:restorePath,file_sha256:fileSHA(backupPath),snapshot_sha256:sourceState.sha256};
 }
 function checkBackup25(journal,dir){
- const b=journal.backup;if(!b?.verified||b.backup_path!==dir+'/baseline-backup.sqlite'||b.restore_path!==dir+'/restore-proof.sqlite')stop25('VERIFIED_BACKUP_REQUIRED');
+ const b=journal.backup;if(!b?.verified||b.backup_path!==path.join(dir,'baseline-backup.sqlite')||b.restore_path!==path.join(dir,'restore-proof.sqlite'))stop25('VERIFIED_BACKUP_REQUIRED');
  for(const p of [b.backup_path,b.restore_path]){localPath25(p);if(fileSHA(p)!==b.file_sha256)stop25('BACKUP_HASH_CHANGED');const db=new DatabaseSync(p,{readOnly:true});try{if(readState25(db).sha256!==journal.original.sha256||Object.values(db.prepare('PRAGMA integrity_check').get())[0]!=='ok'||db.prepare('PRAGMA foreign_key_check').all().length)stop25('RESTORE_VERIFICATION_FAILED');}finally{db.close();}}
 }
 export async function upgradeLocal25(options){

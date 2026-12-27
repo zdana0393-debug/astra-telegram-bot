@@ -84,26 +84,55 @@ async function legacyArtDay(env,id){
   return body;
 }
 
-export function writePrivateArtCandidate(registryFile, output, {release25=false}={}) {
+// Shared local file boundary. The composer is supplied by the trusted build
+// script, never by a CLI flag or by the registry.
+export function composePrivateArtFile(registryFile, output, compose, {strict=false}={}) {
   for (const file of [registryFile, output]) if (!path.isAbsolute(file)) throw Error('STOP_EXPLICIT_ABSOLUTE_PRIVATE_PATHS');
+  if (strict) for (const file of [registryFile,output]) {
+    if (path.normalize(file)!==file || file.split(path.sep).includes('.git') ||
+        (process.platform==='win32' && (!/^[A-Za-z]:\\/.test(file) || file.slice(2).includes(':'))))
+      throw Error('STOP_PRIVATE_PATH');
+  }
   const stat = fs.statSync(registryFile);
   if (!samePath(fs.realpathSync(registryFile),registryFile) || !stat.isFile() || stat.nlink !== 1 || (process.platform!=='win32' && (stat.mode & 0o077))) throw Error('STOP_UNSAFE_REGISTRY');
   for (const file of [registryFile, output]) if (inSource(file)) throw Error('STOP_PRIVATE_ART_OUTSIDE_GIT');
   for (const file of [registryFile, output]) {
     for (let parent = path.dirname(file);; parent = path.dirname(parent)) {
       const marker = path.join(parent, '.git');
-      if (fs.existsSync(marker) && (fs.statSync(marker).isFile() || fs.existsSync(path.join(marker, 'HEAD')))) throw Error('STOP_PRIVATE_ART_OUTSIDE_GIT');
+      if (fs.existsSync(marker) && (strict || fs.statSync(marker).isFile() || fs.existsSync(path.join(marker, 'HEAD')))) throw Error('STOP_PRIVATE_ART_OUTSIDE_GIT');
       if (path.dirname(parent) === parent) break;
     }
   }
   if (!samePath(fs.realpathSync(path.dirname(output)),path.dirname(output)) || fs.existsSync(output)) throw Error('STOP_NEW_PRIVATE_OUTPUT');
+  if (strict) {
+    if(stat.size<1 || stat.size>131072)throw Error('STOP_REGISTRY_SIZE');
+    if(process.platform!=='win32' && (stat.uid!==process.getuid() ||
+       [path.dirname(output),path.dirname(registryFile)].some(dir=>{
+         const s=fs.statSync(dir);
+         return s.uid!==process.getuid() || (s.mode&0o077)!==0;
+       }))) throw Error('STOP_PRIVATE_MODE');
+    windowsPrivateACL(path.dirname(registryFile));
+  }
   windowsPrivateACL(registryFile);windowsPrivateACL(path.dirname(output));
-  const registry = JSON.parse(fs.readFileSync(registryFile, 'utf8'));
-  const candidate = assembleArtCandidate(registry);
-  const code = release25?assembleRelease25(candidate):candidate;
+  const input=fs.openSync(registryFile,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0));
+  let code;
+  try {
+    const opened=fs.fstatSync(input);
+    if(opened.ino!==stat.ino || opened.dev!==stat.dev || opened.nlink!==1 ||
+       opened.size!==stat.size || opened.mode!==stat.mode)throw Error('STOP_UNSAFE_REGISTRY');
+    code=compose(fs.readFileSync(input,'utf8'));
+  } finally {fs.closeSync(input);}
   fs.writeFileSync(output, code, {flag: 'wx', mode: 0o600});
   try{windowsPrivateACL(output);}catch(error){fs.unlinkSync(output);throw error;}
-  return {local_only: true, deployed: false, art_default: 'OFF', release_profile:release25?'clean-release':'local-candidate',bytes: Buffer.byteLength(code), sha256: sha(code)};
+  return {local_only: true, deployed: false, art_default: 'OFF', bytes: Buffer.byteLength(code), sha256: sha(code)};
+}
+
+export function writePrivateArtCandidate(registryFile, output, {release25=false}={}) {
+  const result=composePrivateArtFile(registryFile,output,text=>{
+    const candidate=assembleArtCandidate(JSON.parse(text));
+    return release25?assembleRelease25(candidate):candidate;
+  });
+  return {...result,release_profile:release25?'clean-release':'local-candidate'};
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);

@@ -1,6 +1,7 @@
+import {tmpdir} from 'node:os';
 import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import{pathToFileURL}from'node:url';import{gzipSync}from'node:zlib';
 import{buildWebhook251,applyWebhook251}from'../scripts/build-astra251-webhook.mjs';import{build251,apply251,publicParent251,registryLiteral251}from'../scripts/build-astra251.mjs';
-const patch=await buildWebhook251(),base=apply251(publicParent251(),await build251()),code=applyWebhook251(base,patch),folder=fs.mkdtempSync('/tmp/astra251-offline-webhook-');
+const patch=await buildWebhook251(),base=apply251(publicParent251(),await build251()),code=applyWebhook251(base,patch),folder=fs.mkdtempSync(tmpdir()+'/astra251-offline-webhook-');
 const bundle=folder+'/worker.mjs';fs.writeFileSync(bundle,code,{mode:0o600});process.env.ASTRA251_OFFLINE_BUNDLE=bundle;process.on('exit',()=>fs.rmSync(folder,{recursive:true,force:true}));
 const{setup251}=await import('./astra251/helpers.mjs');const{enablePayments,proof251}=await import('./astra251/payments.mjs');const{createStarOrder}=await import('../src/task01/payments.mjs');
 const url='https://opel-astra-bot.zdana0393.workers.dev/telegram-webhook';
