@@ -6,11 +6,16 @@ import { resultKeyTag } from './guard.mjs';
 import { sealData, openData, sealSnapshot, openSnapshot, sealZone, openZone, openSign } from './payload.mjs';
 
 // The selected tariff must match the SQL view in this build's schema.
-export const friendly35 = typeof ASTRA_FRIENDLY35 !== 'undefined' && ASTRA_FRIENDLY35;
-export const reportPrices = Object.freeze(friendly35
+export const friendly35 = (typeof ASTRA_GENEROUS36 !== 'undefined' && ASTRA_GENEROUS36) ||
+  (typeof ASTRA_FRIENDLY35 !== 'undefined' && ASTRA_FRIENDLY35);
+export const reportPrices = Object.freeze(typeof ASTRA_GENEROUS36 !== 'undefined' && ASTRA_GENEROUS36
+  ? {portrait:9,pair:11,fullPair:18,natal:43}
+  : friendly35
   ? {portrait:10,pair:12,fullPair:20,natal:49}
   : {portrait:12,pair:14,fullPair:22,natal:55});
-export const paidNatal = price => price===55 || price===reportPrices.natal;
+export const paidNatal = typeof ASTRA_GENEROUS36 !== 'undefined' && ASTRA_GENEROUS36
+  ? price => price===55 || price===49 || price===reportPrices.natal
+  : price => price===55 || price===reportPrices.natal;
 
 const kinds = new Set(['portrait', 'pair', 'natal']);
 const validId = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
@@ -173,16 +178,17 @@ export async function store3(env, telegramId) {
     let price = 0;
     if (correctionOf !== null) {
       if (prior.length || !await owned(`SELECT 1 FROM astra3_results r
-        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,?)
+        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,${typeof ASTRA_GENEROUS36 !== 'undefined' && ASTRA_GENEROUS36 ? '49,' : ''}?)
          AND r.created_at+86400>unixepoch() AND NOT EXISTS(SELECT 1 FROM astra3_results WHERE correction_of=r.id)`,
         correctionOf,reportPrices.natal).first()) return null;
     } else if (!prior.some(r => r.extended === Number(extended))) {
       if (current.kind === 'portrait') price = extended ? reportPrices.portrait : 0;
       if (current.kind === 'natal') price = reportPrices.natal;
       if (current.kind === 'pair') {
-        // Credit the amount actually paid, including a pre-0035 base receipt.
+        // A historical base is credited in full, even after a tariff change.
         const paid = prior.find(r => r.extended===0)?.price;
-        if (paid!==undefined && paid!==14 && paid!==reportPrices.pair) return null;
+        if (paid!==undefined && paid!==14 && paid!==reportPrices.pair &&
+            !(typeof ASTRA_GENEROUS36 !== 'undefined' && ASTRA_GENEROUS36 && paid===12)) return null;
         price = extended ? reportPrices.fullPair-(paid??0) : (prior.length ? 0 : reportPrices.pair);
       }
     }

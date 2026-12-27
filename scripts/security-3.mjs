@@ -71,6 +71,13 @@ export function security3(){
   for(const [field,path] of [['migration','migrations/0035_friendly.sql'],['rollback','release/ASTRA_3_ROLLBACK_0035.sql'],['audit','scripts/check_integrity_astra35.sql']])
     ensure(current[field+'_sha256']===sha(fs.readFileSync(join(root,path))),'SQL_DIGEST');
   ensure(manifest.migration_sha256===sha(fs.readFileSync(join(root,'migrations/0033_astra3.sql'))),'MIGRATION_DIGEST');
+  const rewards=json('release/ASTRA_3_REWARDS.json');
+  const revised=fs.readFileSync(join(root,'release/ASTRA_3_REWARDS.js'));
+  releasePolicy3(revised,rewards);
+  ensure(revised.includes('Astra3.correctKey(env)')&&revised.includes('friendly_economy:true,reward_revision:36,')&&
+    rewards.schema===36&&rewards.source_schema===35,'REWARDS_BUILD');
+  for(const [field,path] of [['migration','migrations/0036_rewards.sql'],['rollback','release/ASTRA_3_ROLLBACK_0036.sql'],['audit','scripts/check_integrity_astra36.sql']])
+    ensure(rewards[field+'_sha256']===sha(fs.readFileSync(join(root,path))),'REWARDS_DIGEST');
   return files.length;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

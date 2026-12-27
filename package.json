@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build-3.mjs && node scripts/check-3.mjs && node scripts/build-35.mjs && node scripts/security-3.mjs",
+    "build": "node scripts/build-3.mjs && node scripts/check-3.mjs && node scripts/build-35.mjs && node scripts/build-36.mjs && node scripts/security-3.mjs",
+    "test:rewards": "node scripts/smoke-workerd3.mjs --rewards",
     "test:friendly": "node scripts/smoke-workerd3.mjs --friendly",
     "test": "node --test --test-concurrency=2 tests/v3/*.test.mjs",
     "test:base": "node src/03_LOCAL_TEST.mjs && node --test --test-concurrency=2 tests/astra251*.test.mjs",

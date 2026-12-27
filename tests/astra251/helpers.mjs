@@ -11,7 +11,7 @@ const dir=fs.mkdtempSync(tmpdir()+'/astra251-tests-'),file=path.join(dir,'worker
 export const delta=await build251(),parent=publicParent251(),code=apply251(parent,delta),workerSHA=createHash('sha256').update(code).digest('hex');
 fs.writeFileSync(file,code,{mode:0o600});const bundle=process.env.ASTRA251_OFFLINE_BUNDLE;if(bundle&&!bundle.startsWith(tmpdir()+'/astra251-offline-'))throw Error('EXPLICIT_SYNTHETIC_OFFLINE_BUNDLE_REQUIRED');const{default:bot}=await import(pathToFileURL(bundle||file));export{bot};
 process.on('exit',()=>fs.rmSync(dir,{recursive:true,force:true}));
-export async function setup251({enrolled=false,denyPragma=true,worker=bot,upgradeSQL=""}={}){
+export async function setup251({enrolled=false,denyPragma=true,worker=bot,upgradeSQL="",retryAfter=1}={}){
  const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');db.exec(cleanInstall25().sql);db.exec(fs.readFileSync('migrations/0032_astra251.sql','utf8'));
  if(upgradeSQL)db.exec(upgradeSQL);
  const fake=fakeBot25(db,{bot:worker}),raw=fake.env.DB;let size=2000000,missingMeta=false;const trace=[];
@@ -21,7 +21,7 @@ export async function setup251({enrolled=false,denyPragma=true,worker=bot,upgrad
  const prior=globalThis.fetch;let fault=null,mid=50000,transactions=[];
  globalThis.fetch=async(url,options)=>{
   if(!String(url).startsWith('https://api.telegram.org/bot901:OFFLINE_NOT_REAL/'))throw Error('REAL_NETWORK_FORBIDDEN');const method=String(url).split('/').at(-1),body=JSON.parse(options.body);
-  if(fault?.method===method){fake.calls.push({method,body});if(fault.code==='network')throw Error('SYNTHETIC_NETWORK');return Response.json({ok:false,error_code:fault.code,parameters:{retry_after:1}},{status:fault.code});}
+  if(fault?.method===method){fake.calls.push({method,body});if(fault.code==='network')throw Error('SYNTHETIC_NETWORK');return Response.json({ok:false,error_code:fault.code,parameters:{retry_after:retryAfter}},{status:fault.code});}
   if(['sendPhoto','sendMediaGroup','sendInvoice','answerPreCheckoutQuery','refundStarPayment','getStarTransactions','getMe'].includes(method)){
    fake.calls.push({method,body});let result;
    if(method==='getMe')result={id:901,is_bot:true,username:'SYNTHETIC_ASTRA_BOT'};

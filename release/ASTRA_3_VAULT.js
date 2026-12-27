@@ -27196,8 +27196,8 @@ var Astra3 = (() => {
 
   // src/v3/store.mjs
   var friendly35 = false;
-  var reportPrices = Object.freeze(friendly35 ? { portrait: 10, pair: 12, fullPair: 20, natal: 49 } : { portrait: 12, pair: 14, fullPair: 22, natal: 55 });
-  var paidNatal = (price) => price === 55 || price === reportPrices.natal;
+  var reportPrices = Object.freeze(false ? { portrait: 9, pair: 11, fullPair: 18, natal: 43 } : friendly35 ? { portrait: 10, pair: 12, fullPair: 20, natal: 49 } : { portrait: 12, pair: 14, fullPair: 22, natal: 55 });
+  var paidNatal = false ? (price) => price === 55 || price === 49 || price === reportPrices.natal : (price) => price === 55 || price === reportPrices.natal;
   var kinds = /* @__PURE__ */ new Set(["portrait", "pair", "natal"]);
   var validId = (id) => typeof id === "string" && /^[0-9a-f]{24}$/.test(id);
   var validVersion = (v) => Number.isSafeInteger(v) && v >= 0 && v <= 64;
@@ -27358,7 +27358,7 @@ var Astra3 = (() => {
       if (correctionOf !== null) {
         if (prior.length || !await owned2(
           `SELECT 1 FROM astra3_results r
-        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,?)
+        WHERE r.telegram_id=? AND r.generation=? AND r.id=? AND r.kind='natal' AND r.price IN(55,${false ? "49," : ""}?)
          AND r.created_at+86400>unixepoch() AND NOT EXISTS(SELECT 1 FROM astra3_results WHERE correction_of=r.id)`,
           correctionOf,
           reportPrices.natal
@@ -27368,7 +27368,7 @@ var Astra3 = (() => {
         if (current.kind === "natal") price = reportPrices.natal;
         if (current.kind === "pair") {
           const paid = prior.find((r) => r.extended === 0)?.price;
-          if (paid !== void 0 && paid !== 14 && paid !== reportPrices.pair) return null;
+          if (paid !== void 0 && paid !== 14 && paid !== reportPrices.pair && true) return null;
           price = extended ? reportPrices.fullPair - (paid ?? 0) : prior.length ? 0 : reportPrices.pair;
         }
       }
@@ -31356,7 +31356,7 @@ ${[
         [btn("Подробный · " + reportPrices.portrait + " ✨", "v:begin:portrait:1")],
         [btn("Мои результаты", "v:list:0")]
       ], "self", "portrait");
-      if (route === "v:pair") return show("Совместимость", "О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на " + (friendly35 ? "" : "замену текущего черновика и ") + "обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. За расширение тех же ответов после базового отчёта — 8 ✨." + (reportPrices.pair === 12 ? " Если базовый отчёт стоил 14 ✨, доплата составит 6 ✨." : ""), [
+      if (route === "v:pair") return show("Совместимость", "О двух людях отвечаете вы. A и B — условные имена. Указывайте только сведения, которыми вам разрешили делиться. Можно пропустить знаки. Подробный вариант добавляет сценарии общения.\n\nНачало означает согласие на " + (friendly35 ? "" : "замену текущего черновика и ") + "обработку двух анкет. Ответы доступны до подготовки предложения, максимум 30 минут. Текст доступен 24 часа, сохранить его дольше можно отдельно. " + (false ? "За расширение тех же ответов доплачиваете до 18 ✨. После покупки за 11 ✨ доплата составит 7 ✨, за 12 ✨ — 6 ✨, за 14 ✨ — 4 ✨." : "За расширение тех же ответов после базового отчёта — 8 ✨." + (reportPrices.pair === 12 ? " Если базовый отчёт стоил 14 ✨, доплата составит 6 ✨." : "")), [
         [btn("Начать · " + reportPrices.pair + " ✨", "v:begin:pair:0")],
         [btn("Подробный · " + reportPrices.fullPair + " ✨", "v:begin:pair:1")],
         [btn("Мои результаты", "v:list:0")]

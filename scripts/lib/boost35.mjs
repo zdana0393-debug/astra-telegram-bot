@@ -1,20 +1,23 @@
 // Supplemental awards only. The 0026 guards, amounts, HMAC rights, FK
 // cascades and the immutable award history remain authoritative.
-const extra = `CASE
+const extra35 = `CASE
  WHEN a.kind IN('legacy_initial','legacy_daily','initial','first3','weekly','invitee') THEN 1
  WHEN a.kind='daily' AND strftime('%w',a.day) IN ('0','6') THEN 1
  WHEN a.kind='thirty' THEN 2 ELSE 0 END`;
 const trigger = (name, clause) => ({type:'trigger',name,sql:'CREATE TRIGGER '+name+' '+clause});
 const supplemental = row => `(${row}.idempotency_key GLOB 'boost35:*' OR ${row}.reason GLOB 'reward:boost35:*')`;
 const linked = row => `(${supplemental(row)} OR ${row}.idempotency_key GLOB 'grant26:*')`;
-const match = row => `a.award_id=substr(${row}.idempotency_key,9)
+// Keep 0035 byte-identical. Later schedules can reuse the exact posting and
+// debt protections. Only the offline audit accepts a historical amount.
+export function boostSchedule35(extra,credit,includeOld=false) {
+const match = (row,historical=false) => `a.award_id=substr(${row}.idempotency_key,9)
  AND ${row}.idempotency_key='boost35:'||a.award_id AND ${row}.operation_id IS NULL
  AND ${row}.telegram_id=a.telegram_id AND ${row}.reason='reward:boost35:'||a.kind
- AND ${row}.delta>0 AND ${row}.delta=${extra}
+ AND ${row}.delta>0 AND ${row}.delta${historical ? ` IN(${extra35},${extra})` : '='+extra}
  AND a.award_id='grant26:'||a.generation||':'||a.kind||':'||a.reference
  AND a.subject_generation=a.generation AND a.generation=p.generation`;
 
-export const boost35 = [
+const triggers = [
   // The original award trigger has just written the fence and credited
   // the base amount. Post the supplement before the base ledger INSERT
   // completes, so an existing base ledger key can never be topped up.
@@ -23,9 +26,9 @@ export const boost35 = [
 WHEN NEW.idempotency_key GLOB 'grant26:*' AND EXISTS(
  SELECT 1 FROM astra_bonus_awards26 a WHERE a.award_id=NEW.idempotency_key AND (${extra})>0)
 BEGIN
- UPDATE astra_users SET balance=balance+CASE NEW.reason WHEN 'reward:v3:thirty' THEN 2 ELSE 1 END
+ UPDATE astra_users SET balance=balance+${credit}
  WHERE telegram_id=NEW.telegram_id AND typeof(balance)='integer' AND balance>=NEW.delta
- AND balance<=9007199254740991-CASE NEW.reason WHEN 'reward:v3:thirty' THEN 2 ELSE 1 END
+ AND balance<=9007199254740991-${credit}
  AND NEW.operation_id IS NULL AND EXISTS(SELECT 1 FROM astra_bonus_awards26 a
    WHERE a.award_id=NEW.idempotency_key AND a.telegram_id=NEW.telegram_id
    AND NEW.reason='reward:v3:'||a.kind AND NEW.delta=a.amount);
@@ -79,7 +82,7 @@ BEGIN SELECT RAISE(ABORT,'BOOST35_IMMUTABLE'); END`)
 // Older awards have no supplement. Check the link from every supplement
 // to the award and its base entry without requiring retroactive payments.
 // Fences expire, and refund records can outlive a deleted profile.
-export const boostChecks35 = [
+const checks = [
   `SELECT 'v3/boost35_source' AS check_name,count(*) AS violations FROM astra_wallet_ledger l
  WHERE ${supplemental('l')} AND NOT EXISTS(
  SELECT 1 FROM astra_bonus_awards26 a
@@ -87,7 +90,7 @@ export const boostChecks35 = [
  JOIN astra_bonus_profiles26 b ON b.telegram_id=a.telegram_id AND b.generation=a.generation
  JOIN astra_wallet_ledger base ON base.idempotency_key=a.award_id AND base.operation_id IS NULL
    AND base.telegram_id=a.telegram_id AND base.delta=a.amount AND base.reason='reward:v3:'||a.kind
- WHERE ${match('l')})`,
+ WHERE ${match('l',includeOld)})`,
   `SELECT 'v3/boost35_repayments' AS check_name,count(*) AS violations FROM astra_debt_repayments d
  JOIN astra_user_policy p ON p.generation=d.generation
  WHERE d.ledger_key GLOB 'boost35:*' AND NOT EXISTS(
@@ -96,3 +99,8 @@ export const boostChecks35 = [
  AND d.credit_key=d.generation||':'||d.ledger_key AND d.amount BETWEEN 1 AND l.delta
  AND r.telegram_id=d.payer_id AND r.delta=-d.amount AND r.reason='refund:repayment' AND r.operation_id IS NULL)`
 ];
+return {triggers,checks};
+}
+
+export const {triggers:boost35,checks:boostChecks35}=boostSchedule35(
+  extra35,"CASE NEW.reason WHEN 'reward:v3:thirty' THEN 2 ELSE 1 END");

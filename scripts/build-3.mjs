@@ -41,7 +41,8 @@ export function schema3(){
     return {full,extra};
   }finally{db.close();}
 }
-export async function build3({vault=false,friendly=false}={}){
+export async function build3({vault=false,friendly=false,generous=false}={}){
+  if(generous&&!friendly)throw Error('FRIENDLY_REQUIRED');
   if(friendly&&!vault)throw Error('ENCRYPTION_REQUIRED');
   const base=await build251(),patch=await buildWebhook251();
   if(base.package_sha256!==JSON.parse(read('release/ASTRA_2_5_1_PATCH.json')).package_sha256 ||
@@ -50,7 +51,7 @@ export async function build3({vault=false,friendly=false}={}){
   let code=applyWebhook251(apply251(publicParent251(),base),patch);
   const {extra,full}=schema3();
   const added=await build({absWorkingDir:root,entryPoints:['src/v3/runtime.mjs'],bundle:true,platform:'browser',
-    define:{ASTRA_FRIENDLY35:String(friendly)},
+    define:{ASTRA_FRIENDLY35:String(friendly),ASTRA_GENEROUS36:String(generous)},
     format:'iife',globalName:'Astra3',target:'es2022',charset:'utf8',legalComments:'eof',write:false});
   const once=(from,to)=>{
     if(code.split(from).length!==2)throw Error('AMBIGUOUS_BUILD_ANCHOR '+from.slice(0,75));
@@ -61,7 +62,8 @@ export async function build3({vault=false,friendly=false}={}){
   // Text-only Tarot works without a registry. Private build may inject its verified deck offline.
   once(registryLiteral251(code).text,'null');
   once("const VERSION = 'ASTRA-2.5.1-stars-admin-webhook';","const VERSION = 'ASTRA-3.0.0-rc.1';");
-  const newer=friendly?(await import('./lib/schema35.mjs')).schema35(schema34(full)):vault?schema34(full):full;
+  const baseSchema=friendly?(await import('./lib/schema35.mjs')).schema35(schema34(full)):vault?schema34(full):full;
+  const newer=generous?(await import('./lib/schema36.mjs')).schema36(baseSchema):baseSchema;
   const delta=newer.filter(o=>!full.some(b=>b.name===o.name&&b.sql===o.sql)||extra.some(e=>e.name===o.name));
   const replaced=delta.filter(o=>!o.name.startsWith('astra3_')).map(o=>o.name);
   const filter=vault?'.filter(o=>!'+JSON.stringify(replaced)+'.includes(o.name))':'';
@@ -151,6 +153,31 @@ export async function build3({vault=false,friendly=false}={}){
     const {rewardsUI35}=await import('./lib/rewards-ui35.mjs');
     const {navigation35}=await import('./lib/navigation35.mjs');
     code=navigation35(rewardsUI35(code)).replace('encrypted 0034 only | see docs/ASTRA_3_VAULT.md','encrypted 0035 | see docs/ASTRA_3_ECONOMY.md');
+    if(generous){
+      const {rewardsUI36}=await import('./lib/rewards-ui36.mjs');
+      const {starWorker36}=await import('./lib/stars36.mjs');
+      code=starWorker36(rewardsUI36(code)).replace('encrypted 0035 |','encrypted 0036 |');
+      once('friendly_economy:true,','friendly_economy:true,reward_revision:36,');
+      once('Подробный портрет стоит 10 ✨','Подробный портрет стоит 9 ✨');
+      once('подробный — 10 ✨','подробный — 9 ✨');
+      once('Базовый отчёт — 12 ✨, подробный — 20 ✨','Базовый отчёт — 11 ✨, подробный — 18 ✨');
+      once('Подробный портрет · 10 ✨','Подробный портрет · 9 ✨');
+      once('12 ✨ за базовый отчёт или 20 ✨ за подробный','11 ✨ за базовый отчёт или 18 ✨ за подробный');
+      once('Натальная карта · 49 ✨','Натальная карта · 43 ✨');
+      // SQLite floors unixepoch() to a second. Never let a 429 Retry-After
+      // window elapse early when a text delivery failed near a second boundary.
+      once('not_before=CASE WHEN ?=429 THEN unixepoch()+? ELSE 0 END',
+           'not_before=CASE WHEN ?=429 THEN unixepoch()+?+1 ELSE 0 END');
+      // The paid text is already in history. A service message during a
+      // Telegram flood wait would itself receive a 429 and requeue the webhook.
+      once("return{state,parts,http};","return{state,parts,http,rateLimited:code===429};");
+      once("if(result.state==='sent'&&result.http>0){if(host.paidArt)",
+           "if(result.rateLimited)return; if(result.state==='sent'&&result.http>0){if(host.paidArt)");
+      once("if(r.state==='sent'&&r.http>0&&host.paidArt)",
+           "if(r.rateLimited)return; if(r.state==='sent'&&r.http>0&&host.paidArt)");
+      once("if(row.delivery==='sent'&&!explicit)return{state:'sent',http:0};",
+           "if(row.last_code===429&&row.not_before>Math.floor(Date.now()/1000)&&!explicit)return{state:row.delivery,http:0,rateLimited:true}; if(row.delivery==='sent'&&!explicit)return{state:'sent',http:0};");
+    }
   }
   const stats={version:'3.0.0-rc.1',schema_objects:newer.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),

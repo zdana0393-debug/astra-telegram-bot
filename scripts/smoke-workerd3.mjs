@@ -15,9 +15,10 @@ import { splitSQL30 } from './lib/sql30-bounds.mjs';
 const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
 const { Miniflare, Response, convertV4MiniflareOptions } = require('miniflare');
 const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
-const friendly=process.argv.slice(2).includes('--friendly');
+const generous=process.argv.slice(2).includes('--rewards');
+const friendly=generous||process.argv.slice(2).includes('--friendly');
 const vault = friendly||process.argv.slice(2).includes('--vault');
-const chartCost=friendly?49:55;
+const chartCost=generous?43:friendly?49:55;
 const newReading=friendly?'Новый расклад':'Новый вопрос';
 const fields = vault ? await import('../src/v3/payload.mjs') : null;
 const bindings = {
@@ -33,6 +34,9 @@ const bindings = {
 };
 if (vault) bindings.ASTRA_DATA_KEY = randomBytes(32).toString('hex');
 if(friendly)bindings.ASTRA_ECONOMY_V2_ENABLED='true';
+if(generous)Object.assign(bindings,{STARS_SHOP_ENABLED:'true',
+  ASTRA_PAYMENT_POLICY_ACCEPTED:'APPROVED_SUPPORT_TERMS_RETENTION',
+  ASTRA_PAYMENT_ENVIRONMENT_ACK:'DEDICATED_TELEGRAM_TEST_ENVIRONMENT_CONFIRMED'});
 
 const calls = [];
 let unexpected = 0;
@@ -40,7 +44,7 @@ let unexpected = 0;
 const scratch = mkdtempSync(file('.smoke3-'));
 const launch = () => new Miniflare({...convertV4MiniflareOptions({
   host:'127.0.0.1', port:0, modules:true,
-  scriptPath:file(friendly?'release/ASTRA_3_FRIENDLY.js':vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
+  scriptPath:file(generous?'release/ASTRA_3_REWARDS.js':friendly?'release/ASTRA_3_FRIENDLY.js':vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
   compatibilityDate:'2026-11-03', bindings, d1Databases:['DB'],
   ratelimits:{ASTRA_RATE_LIMIT:{namespace_id:'38721402',simple:{limit:40,period:10}}},
   // No network fallback. Only the synthetic bot and test methods are accepted.
@@ -49,7 +53,8 @@ const launch = () => new Miniflare({...convertV4MiniflareOptions({
     const verb = url.pathname.split('/').at(-1);
     if (url.origin !== 'https://api.telegram.org' || request.method !== 'POST' ||
         !url.pathname.startsWith('/bot' + bindings.ASTRA_BOT_TOKEN + '/') ||
-        !['sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup','sendMediaGroup','sendPhoto'].includes(verb)) {
+        !['sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup','sendMediaGroup','sendPhoto',
+          ...(generous?['getMe','sendInvoice','answerPreCheckoutQuery']:[])].includes(verb)) {
       unexpected++;
       return new Response('Blocked', { status:403 });
     }
@@ -67,7 +72,8 @@ const launch = () => new Miniflare({...convertV4MiniflareOptions({
     }
     const body = await request.json();
     calls.push({verb,body});
-    const result = verb === 'sendMessage' ?
+    if(verb==='getMe')return Response.json({ok:true,result:{id:901,is_bot:true,username:'SYNTHETIC_ASTRA_BOT'}});
+    const result = ['sendMessage','sendInvoice'].includes(verb) ?
       {message_id:100 + calls.length, chat:{id:body.chat_id,type:'private'}} : true;
     return Response.json({ok:true,result});
   }
@@ -76,6 +82,7 @@ let runtime = launch();
 const fetchLocal = (path, options) => runtime.dispatchFetch('http://offline.invalid' + path, options);
 const sqlFiles = ['release/ASTRA_2_5_CLEAN_SCHEMA.sql','release/ASTRA_3_UPGRADE_0032.sql','migrations/0033_astra3.sql'];
 const reference = new DatabaseSync(':memory:');
+const simulatedStars=generous&&bindings.ASTRA_TELEGRAM_TEST_MODE==='true';
 const counts = [];
 // Miniflare creates this internal storage row after the first write. Only
 // accept this exact system schema, never a wildcard or a name-only exemption.
@@ -164,6 +171,13 @@ async function install(DB) {
     for(const s of sql('scripts/check_integrity_astra34.sql'))assert.equal((await DB.prepare(s).first()).violations,0);
     await install('migrations/0035_friendly.sql');
     console.log('Encrypted D1 0035 rollback and reinstall verified');
+    if(generous){
+      await install('migrations/0036_rewards.sql');
+      await install('release/ASTRA_3_ROLLBACK_0036.sql');
+      for(const s of sql('scripts/check_integrity_astra35.sql'))assert.equal((await DB.prepare(s).first()).violations,0);
+      await install('migrations/0036_rewards.sql');
+      console.log('Encrypted D1 0036 rollback and reinstall verified');
+    }
   }
   return DB;
 }
@@ -190,6 +204,40 @@ function signedButton(label) {
   assert.ok(button, 'Missing signed Tarot button ' + label);
   assert.ok(Buffer.byteLength(button.callback_data) <= 64);
   return [button.callback_data, screen.message_id];
+}
+async function verifyStars36(DB,wallet){
+  const before=await wallet();
+  const shop=await hook('shell:dust:shop');
+  const pick=(page,re)=>page.reply_markup.inline_keyboard.flat().find(button=>re.test(button.text))?.callback_data;
+  const buy=pick(shop,/48\s*✨/);
+  assert.ok(buy,'New 10 XTR offer missing');
+  const offer=await hook(buy);
+  const accept=pick(offer,/Принимаю|Подтвердить|Оплатить/);
+  assert.ok(accept&&Buffer.byteLength(accept)<=64,'Consent missing');
+  await hook(accept);
+  const invoices=calls.filter(x=>x.verb==='sendInvoice');
+  assert.equal(invoices.length,1);
+  const {prices,payload,currency}=invoices[0].body;
+  assert.equal(currency,'XTR');assert.equal(prices[0].amount,10);
+  assert.match(prices[0].label,/48/);
+  assert.equal(await wallet(),before);
+  const send=async data=>{
+    const r=await fetchLocal('/telegram-webhook',{method:'POST',headers:{'X-Telegram-Bot-Api-Secret-Token':bindings.ASTRA_WEBHOOK_SECRET},
+      body:JSON.stringify({update_id:++seq,...data})});
+    assert.equal(r.status,200);
+  };
+  const order={currency,total_amount:10,invoice_payload:payload};
+  await send({pre_checkout_query:{id:'offline36',from,...order}});
+  assert.equal(calls.filter(c=>c.verb==='answerPreCheckoutQuery').at(-1)?.body.ok,true);
+  const receipt={...order,telegram_payment_charge_id:'SIMULATED_CHARGE_0036'};
+  for(const kind of ['successful_payment','refunded_payment']){
+    for(let i=0;i<2;i++){
+      await send({message:{...(kind==='successful_payment'?{from}:{}),chat,message_id:seq+1,date:Math.floor(Date.now()/1000),[kind]:receipt}});
+      assert.equal(await wallet(),before+(kind==='successful_payment'?48:0));
+    }
+  }
+  assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_payment_receipts36').first('n'),1);
+  console.log('Local Stars 0036 invoice, checkout, duplicate payment and refund verified');
 }
 const choose = label => hook(...signedButton(label));
 const albums = () => calls.filter(c => c.verb === 'sendMediaGroup').map(c => c.body.media);
@@ -243,6 +291,7 @@ try {
   const env = {DB,...bindings};
   await configureFence26(env);
   await approveFenceNotice26(env,'bonus-fence-30d-v1',bindings.ASTRA_BONUS_FENCE_NOTICE_ACK);
+  if(simulatedStars)await DB.prepare("UPDATE astra_policy SET stars_enabled=1,payment_scope='test',support='https://t.me/BAL1k_67',terms_version='astra-stars-2026-11-v1',retention_days=365,verified_bot_id=901").run();
   for (const s of ['UPDATE astra_tarot25_runtime29 SET enabled=1',
     'UPDATE astra_tarot30_policy SET write_enabled=1','UPDATE astra_tarot31_policy SET enabled=1']) {
     await DB.prepare(s).run();
@@ -255,7 +304,8 @@ try {
   assert.equal(status.full_schema_ready,true);
   if (vault) assert.equal(status.data_vault_ready,true);
   if (friendly) assert.equal(status.friendly_economy,true);
-  assert.equal(status.stars_shop_enabled,false);
+  if (generous) assert.equal(status.reward_revision,36);
+  assert.equal(status.stars_shop_enabled,simulatedStars);
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
   await hook('sign:aries');
@@ -264,14 +314,17 @@ try {
     assert.equal(await balance(),3);
     await hook('shell:gift');
     await hook('shell:gift');
-    assert.equal(await balance(),5);
+    const award=await DB.prepare("SELECT day FROM astra_bonus_awards26 WHERE telegram_id=12 AND kind='legacy_daily'").first();
+    const raised=generous&&[0,4,5,6].includes(new Date(award.day+'T12:00:00Z').getUTCDay());
+    const total=raised?6:5;
+    assert.equal(await balance(),total);
     const menu=await hook('/start');
     assert.equal(menu.reply_markup.keyboard.flat().length,8);
     for(const route of ['shell:settings35','shell:history35','shell:self','shell:dust','shell:dossier','shell:assist35'])
       assert.ok((await hook(route))?.reply_markup?.inline_keyboard?.flat().length);
     await DB.prepare("UPDATE astra_patch26 SET enabled=1,start_day='2026-01-01' WHERE singleton=1").run();
     await hook('/start');
-    assert.equal(await balance(),5,'cross-over must not pay twice');
+    assert.equal(await balance(),total,'cross-over must not pay twice');
   }
   const invite=await hook('shell:invite');
   assert.match(invite.text,/\?start=a3_[a-zA-Z0-9_-]{59}$/);
@@ -358,13 +411,14 @@ try {
   assert.equal(await wallet(),beforeTarot-saved.price);
   assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_tarot25_purchases29 WHERE telegram_id=12').first('n'),1);
   if (vault) await checkForecast(DB,wallet);
+  if(simulatedStars)await verifyStars36(DB,wallet);
   if(friendly){
-    const checks=splitSQL30(readFileSync(file('scripts/check_integrity_astra35.sql'),'utf8'));
+    const checks=splitSQL30(readFileSync(file(generous?'scripts/check_integrity_astra36.sql':'scripts/check_integrity_astra35.sql'),'utf8'));
     for (const sql of checks) {
       const row=await DB.prepare(sql).first();
       assert.equal(row?.violations,0,row?.check_name);
     }
-    console.log('Verified 0035 after purchases',checks.length);
+    console.log(generous?'Verified 0036 after purchases':'Verified 0035 after purchases',checks.length);
   }
   assert.equal(await DB.prepare('SELECT sum(delta) AS n FROM astra_wallet_ledger WHERE telegram_id=12').first('n'),await wallet());
   console.log('Local signed Tarot, media, duplicate confirmation and free history OK');
