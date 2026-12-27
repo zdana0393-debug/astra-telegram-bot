@@ -14001,9 +14001,9 @@ async function capturePolicyEvent(env,event,updateId,day,p,returnRow=true){
 async function settlePolicyEvents(env,owner){
  const ctx=await fenceContext26(env);if(!ctx.ok||!await syncBonusOwner26(env,owner,ctx))return;
  await bonusCommand26(env,owner,'initial');await bonusCommand26(env,owner,'referral');const p=await readPolicy(env);if(!p.activated||!p.enabled||!true26(env.ASTRA_ECONOMY_V2_ENABLED))return;
- const rows=await env.DB.prepare(`SELECT e.* FROM astra_policy_events e JOIN astra_users u ON u.telegram_id=e.telegram_id WHERE e.telegram_id=? AND e.legacy=0 AND e.processed=0 AND u.zodiac IS NOT NULL AND e.update_id IN(SELECT min(update_id) FROM astra_policy_events WHERE telegram_id=? AND legacy=0 AND processed=0 GROUP BY day) ORDER BY e.day,e.update_id LIMIT 3`).bind(owner,owner).all();
+ const rows=await env.DB.prepare(`SELECT e.* FROM astra_policy_events e JOIN astra_users u ON u.telegram_id=e.telegram_id WHERE e.telegram_id=? AND e.legacy=0 AND e.processed=0 AND u.zodiac IS NOT NULL AND e.day>=(SELECT start_day FROM astra_patch26 WHERE singleton=1) AND (NOT EXISTS(SELECT 1 FROM astra_bonus_days26 later WHERE later.telegram_id=e.telegram_id AND later.day>e.day) OR EXISTS(SELECT 1 FROM astra_bonus_days26 paid WHERE paid.telegram_id=e.telegram_id AND paid.day=e.day)) AND e.update_id IN(SELECT min(update_id) FROM astra_policy_events WHERE telegram_id=? AND legacy=0 AND processed=0 GROUP BY day) ORDER BY e.day,e.update_id LIMIT 3`).bind(owner,owner).all();
  for(const e of rows.results){await recordActivity(env,owner,e.day,e.source);await env.DB.prepare(`INSERT INTO astra_bonus_days26(telegram_id,day,streak,event_id,awarded_at) SELECT ?,?,coalesce((SELECT streak FROM astra_bonus_days26 WHERE telegram_id=? AND day=date(?,'-1 day')),0)+1,?,? ON CONFLICT(telegram_id,day) DO NOTHING`).bind(owner,e.day,owner,e.day,e.update_id,bonusNow26()).run();if(!await env.DB.prepare('SELECT day FROM astra_bonus_days26 WHERE telegram_id=? AND day=?').bind(owner,e.day).first())throw Error('Bonus day not committed');await env.DB.prepare('UPDATE astra_policy_events SET processed=1 WHERE telegram_id=? AND day=? AND legacy=0').bind(owner,e.day).run();}
- if(await env.DB.prepare('SELECT e.update_id FROM astra_policy_events e JOIN astra_users u ON u.telegram_id=e.telegram_id WHERE e.telegram_id=? AND e.legacy=0 AND e.processed=0 AND u.zodiac IS NOT NULL LIMIT 1').bind(owner).first())throw Error('Bonus backlog; retry committed batch');
+ if(await env.DB.prepare('SELECT e.update_id FROM astra_policy_events e JOIN astra_users u ON u.telegram_id=e.telegram_id WHERE e.telegram_id=? AND e.legacy=0 AND e.processed=0 AND u.zodiac IS NOT NULL AND e.day>=(SELECT start_day FROM astra_patch26 WHERE singleton=1) AND (NOT EXISTS(SELECT 1 FROM astra_bonus_days26 later WHERE later.telegram_id=e.telegram_id AND later.day>e.day) OR EXISTS(SELECT 1 FROM astra_bonus_days26 paid WHERE paid.telegram_id=e.telegram_id AND paid.day=e.day)) LIMIT 1').bind(owner).first())throw Error('Bonus backlog; retry committed batch');
 }
 async function policySummary(env,owner,today=Astra3.today(env)){
  const yesterday=new Date(Date.parse(today+'T12:00:00Z')-86400000).toISOString().slice(0,10);return env.DB.prepare(`SELECT(SELECT count(*) FROM astra_bonus_days26 WHERE telegram_id=?) total,coalesce((SELECT streak FROM astra_bonus_days26 WHERE telegram_id=? AND day IN(?,?) ORDER BY day DESC LIMIT 1),0) streak,coalesce((SELECT debt FROM astra_refund_accounts WHERE payer_id=?),0) debt`).bind(owner,owner,today,yesterday,owner).first();
@@ -18577,7 +18577,7 @@ async function pre05_health(env){
  const response=await pre03_health(env),state=await response.json(),schema=await broadcastSchema03(env);let config=true;try{compactStartDay(env);}catch{config=false;}
  state.broadcast_schema_ready=broadcastSchemaReady03(schema);state.broadcast_ready=state.broadcast_schema_ready&&Boolean(env.ASTRA_BOT_TOKEN)&&engineActive(env,dayMSK())&&config;
  state.broadcast_blocker=!state.broadcast_schema_ready?'broadcast_schema_unavailable':!env.ASTRA_BOT_TOKEN?'token_missing':!config?'forecast_config_invalid':!engineActive(env,dayMSK())?'forecast_not_active':null;
- state.broadcast_window_utc='06:00–07:59';state.broadcast_window_open=morning03();state.broadcast_batch_limit=8;state.broadcast_cooldown_until=schema?.cooldown_until||0;
+ state.broadcast_window_utc='06:00–07:59';state.broadcast_window_open=morning03();state.broadcast_batch_limit=4;state.broadcast_cooldown_until=schema?.cooldown_until||0;
  state.ready=state.ready&&state.broadcast_ready;return Response.json(state,{status:state.ready?200:503,headers:{'Cache-Control':'no-store'}});
 }
 
@@ -18849,17 +18849,21 @@ async function confirmConsent28(env,id,nonce,messageId,updateId){
 
 // TASK06: preserves TASK03 states/transport; adds three proof gates and smaller batches.
 function budget28(env,stats){
- const consume=n=>{if(stats.statements+stats.http+n>46)throw Error('BROADCAST_BUDGET');stats.statements+=n;stats.d1_calls++;};
+ const consume=n=>{if(stats.statements+stats.http+n>42)throw Error('BROADCAST_BUDGET');stats.statements+=n;stats.d1_calls++;};
  const raw=new WeakMap(),wrap=s=>{const w={bind(...args){return wrap(s.bind(...args));}};raw.set(w,s);for(const m of ['first','all','run'])w[m]=async(...args)=>{consume(1);return s[m](...args);};return w;};
  return{...env,DB:{prepare(sql){return wrap(env.DB.prepare(sql));},async batch(ss){consume(ss.length);return env.DB.batch(ss.map(s=>raw.get(s)||s));}}};
 }
 async function finish28(env,user,day,token,state,parts,reason,code=null,next=0){
- return env.DB.prepare(`UPDATE astra_broadcast_outbox03 SET state=?,parts_sent=?,last_reason=?,last_code=?,not_before=?,updated_at=CURRENT_TIMESTAMP WHERE telegram_id=? AND day=? AND token=? AND state='sending'`).bind(state,parts,reason,code,next,user.telegram_id,day,token).run();
+ return env.DB.prepare(`UPDATE astra_broadcast_outbox03 SET state=CASE WHEN ?='blocked' AND NOT EXISTS(
+   SELECT 1 FROM astra_delivery_consent28 d JOIN astra_notification_consent28 c USING(telegram_id)
+   WHERE d.telegram_id=astra_broadcast_outbox03.telegram_id AND d.day=astra_broadcast_outbox03.day
+   AND c.generation=d.generation AND c.revision=d.revision AND c.revoked_at IS NULL
+ ) THEN 'cancelled' ELSE ? END,parts_sent=?,last_reason=?,last_code=?,not_before=?,updated_at=CURRENT_TIMESTAMP WHERE telegram_id=? AND day=? AND token=? AND state='sending' RETURNING state`).bind(state,state,parts,reason,code,next,user.telegram_id,day,token).first();
 }
 async function runBroadcast28(original,{load=(env,sign,day)=>getForecastDaily(env,sign,day,(s,d,l)=>generateForecastForEnv(env,s,d,l)),sendMessage=pre05_broadcastSend03}={}){
  const stats={event:'astra_broadcast28',reason:null,candidates:0,claimed:0,sent:0,retry:0,blocked:0,unknown:0,failed:0,cancelled:0,skipped:0,d1_calls:0,statements:0,http:0};
  const env=budget28(original,stats),run=crypto.randomUUID();let locked=false;
- const canWork=n=>stats.statements+stats.http+n+1<=46; // include release statement
+ const canWork=n=>stats.statements+stats.http+n+1<=42; // include release statement
  try{
   if(!env.ASTRA_BOT_TOKEN){stats.reason='token_missing';return stats;}if(!morning03()){stats.reason='outside_window';return stats;}
   if(!broadcastSchemaReady03(await broadcastSchema03(env))){stats.reason='broadcast_schema_unavailable';return stats;}
@@ -18875,11 +18879,16 @@ async function runBroadcast28(original,{load=(env,sign,day)=>getForecastDaily(en
   ]);
   await env.DB.prepare(`UPDATE astra_notification_consent28 SET ${clearPending28} WHERE telegram_id IN(SELECT telegram_id FROM astra_notification_consent28 WHERE pending_expires_at<=unixepoch() LIMIT 100)`).run();
   if(!POLICY_TRUE(env.ASTRA_DAILY_DELIVERY_ENABLED)||consent.quarantined){stats.reason='delivery_disabled';return stats;}
+  if(!await deliveryPolicy3(original)){stats.reason='delivery_prerequisites_unavailable';return stats;}
   const batch=await env.DB.prepare(`SELECT u.telegram_id,u.zodiac,p.generation,f.free_text FROM astra_users u JOIN astra_user_policy p USING(telegram_id) JOIN astra_notification_consent28 c ON c.telegram_id=u.telegram_id AND c.generation=p.generation
    LEFT JOIN astra_broadcast_outbox03 q ON q.telegram_id=u.telegram_id AND q.day=?
    LEFT JOIN astra_broadcast_jobs b ON b.telegram_id=u.telegram_id AND b.day=?
    LEFT JOIN astra_forecast_daily f ON f.sign=u.zodiac AND f.day=? AND f.locale='ru'
-   WHERE c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL AND u.notifications_enabled=1 AND u.zodiac IN('aries','taurus','gemini','cancer','leo','virgo','libra','scorpio','sagittarius','capricorn','aquarius','pisces') AND(u.last_broadcast_day IS NULL OR u.last_broadcast_day<>?)
+   WHERE c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL AND c.source='explicit_private_button' AND c.revision>0
+      AND u.telegram_id BETWEEN 1 AND 4503599627370495
+      AND typeof(c.consent_at)='integer' AND c.consent_at BETWEEN 1 AND unixepoch()
+      AND typeof(c.grant_update_id)='integer' AND c.grant_update_id>=0
+      AND typeof(c.grant_message_id)='integer' AND c.grant_message_id>0 AND u.notifications_enabled=1 AND u.zodiac IN('aries','taurus','gemini','cancer','leo','virgo','libra','scorpio','sagittarius','capricorn','aquarius','pisces') AND(u.last_broadcast_day IS NULL OR u.last_broadcast_day<>?)
    AND((q.telegram_id IS NULL AND b.telegram_id IS NULL) OR(q.state='retry' AND q.attempts<3 AND q.not_before<=? AND q.generation=p.generation AND q.sign=u.zodiac))
    ORDER BY CASE WHEN q.telegram_id IS NULL THEN 0 ELSE 1 END,u.telegram_id LIMIT 4`).bind(day,day,day,day,now).all();
   stats.candidates=batch.results.length;
@@ -18891,7 +18900,11 @@ async function runBroadcast28(original,{load=(env,sign,day)=>getForecastDaily(en
    const token=crypto.randomUUID(),stamp=epoch03();
    const claim=await env.DB.prepare(`INSERT INTO astra_broadcast_outbox03(telegram_id,day,generation,sign,state,attempts,token,last_try_at)
     SELECT u.telegram_id,?,p.generation,u.zodiac,'sending',1,?,? FROM astra_users u JOIN astra_user_policy p USING(telegram_id) JOIN astra_notification_consent28 c ON c.telegram_id=u.telegram_id AND c.generation=p.generation
-    WHERE c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL AND u.telegram_id=? AND p.generation=? AND u.zodiac=? AND u.notifications_enabled=1 AND(u.last_broadcast_day IS NULL OR u.last_broadcast_day<>?)
+    WHERE c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL AND c.source='explicit_private_button' AND c.revision>0
+      AND u.telegram_id BETWEEN 1 AND 4503599627370495
+      AND typeof(c.consent_at)='integer' AND c.consent_at BETWEEN 1 AND unixepoch()
+      AND typeof(c.grant_update_id)='integer' AND c.grant_update_id>=0
+      AND typeof(c.grant_message_id)='integer' AND c.grant_message_id>0 AND u.telegram_id=? AND p.generation=? AND u.zodiac=? AND u.notifications_enabled=1 AND(u.last_broadcast_day IS NULL OR u.last_broadcast_day<>?)
     AND EXISTS(SELECT 1 FROM astra_broadcast_runtime03 WHERE singleton=1 AND lease=? AND lease_until>? AND cooldown_until<=?)
     ON CONFLICT(telegram_id,day) DO UPDATE SET state='sending',attempts=astra_broadcast_outbox03.attempts+1,token=excluded.token,last_try_at=excluded.last_try_at,updated_at=CURRENT_TIMESTAMP
     WHERE astra_broadcast_outbox03.state='retry' AND astra_broadcast_outbox03.attempts<3 AND astra_broadcast_outbox03.not_before<=? AND astra_broadcast_outbox03.generation=excluded.generation AND astra_broadcast_outbox03.sign=excluded.sign
@@ -18907,7 +18920,11 @@ async function runBroadcast28(original,{load=(env,sign,day)=>getForecastDaily(en
       JOIN astra_consent_runtime28 m ON m.singleton=1 AND m.version='consent28-v1' AND m.migration_done=1 AND m.delivery_quarantined=0
       JOIN astra_broadcast_runtime03 r ON r.singleton=1
       WHERE u.telegram_id=? AND u.notifications_enabled=1 AND u.zodiac=? AND p.generation=? AND c.revision=?
-      AND c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL
+      AND c.consent_version='daily-forecast-v1' AND c.consent_at IS NOT NULL AND c.revoked_at IS NULL AND c.source='explicit_private_button' AND c.revision>0
+      AND u.telegram_id BETWEEN 1 AND 4503599627370495
+      AND typeof(c.consent_at)='integer' AND c.consent_at BETWEEN 1 AND unixepoch()
+      AND typeof(c.grant_update_id)='integer' AND c.grant_update_id>=0
+      AND typeof(c.grant_message_id)='integer' AND c.grant_message_id>0
       AND r.lease=? AND r.lease_until>? AND r.cooldown_until<=?`).bind(day,day,token,user.telegram_id,user.zodiac,user.generation,claim.consent_revision,run,epoch03(),epoch03()).first();
      if(!still||!morning03()||activityDay()!==day){await finish28(env,user,day,token,'cancelled',parts,'consent_preflight_denied');stats.cancelled++;break;}
      stats.http++;await sendMessage(env,user.telegram_id,chunks[i],i===chunks.length-1?forecastCta03(day,Boolean(still.owned)):[]);parts++;
@@ -18920,9 +18937,8 @@ async function runBroadcast28(original,{load=(env,sign,day)=>getForecastDaily(en
      await finish28(env,user,day,token,state,parts,parts?'partial_rate_limit':state==='retry'?'telegram_429':'retry_exhausted',429,next);stats[state==='retry'?'retry':state==='unknown'?'unknown':'failed']++;stats.reason='telegram_cooldown';break;
     }
     const state=code===403?'blocked':parts?'unknown':Number.isInteger(code)&&code>=400&&code<500?'failed':'unknown';
-    await finish28(env,user,day,token,state,parts,code?'telegram_'+code:'network_or_unconfirmed',code||null);
-    if(code===403)await env.DB.prepare('UPDATE astra_users SET notifications_enabled=0 WHERE telegram_id=? AND EXISTS(SELECT 1 FROM astra_user_policy p WHERE p.telegram_id=astra_users.telegram_id AND p.generation=?)').bind(user.telegram_id,user.generation).run();
-    stats[state]++;
+    const saved=await finish28(env,user,day,token,state,parts,code?'telegram_'+code:'network_or_unconfirmed',code||null);
+    stats[saved?.state||state]++;
    }
   }
   stats.reason??=stats.candidates?'batch_complete':'no_due_recipients';return stats;
@@ -18974,10 +18990,23 @@ async function pre25_incoming(env,m,updateId){
 async function pre25_health(env){
  const response=await pre28_health(env),state=await response.json(),schema=await schemaConsent28(env);
  state.broadcast_consent_implemented=true;state.consent_schema_ready=schema.ready;state.consent_gate_ready=schema.ready;
- state.broadcast_delivery_allowed=Boolean(schema.ready&&!schema.quarantined&&POLICY_TRUE(env.ASTRA_DAILY_DELIVERY_ENABLED)&&state.broadcast_schema_ready&&state.manual_content_ready);
- state.broadcast_blocker=!schema.ready?schema.reason:schema.quarantined?'delivery_quarantined':!POLICY_TRUE(env.ASTRA_DAILY_DELIVERY_ENABLED)?'delivery_disabled':state.broadcast_prerequisite_blocker;
+ state.broadcast_delivery_allowed=Boolean(schema.ready&&!schema.quarantined&&POLICY_TRUE(env.ASTRA_DAILY_DELIVERY_ENABLED)&&state.broadcast_schema_ready&&state.manual_content_ready&&state.bonus_fence_ready&&deliveryInputs3(env));
+ state.broadcast_blocker=!schema.ready?schema.reason:schema.quarantined?'delivery_quarantined':!POLICY_TRUE(env.ASTRA_DAILY_DELIVERY_ENABLED)?'delivery_disabled':state.broadcast_prerequisite_blocker||(state.broadcast_delivery_allowed?null:'delivery_prerequisites_unavailable');
  state.broadcast_ready=state.broadcast_delivery_allowed;state.public_ready=false;state.ready=false;state.release_scope='STAGING_REVIEW_ONLY';
  return Response.json(state,{status:503,headers:{'Cache-Control':'no-store'}});
+}
+
+function deliveryInputs3(env){
+  try{
+    compactStartDay(env);
+    return Boolean(env.ASTRA_BOT_TOKEN&&env.ASTRA_WEBHOOK_SECRET&&env.ASTRA_ADMIN_KEY&&engineActive(env,dayMSK()));
+  }catch{return false;}
+}
+async function deliveryPolicy3(env){
+  if(!deliveryInputs3(env))return false;
+  const fence=await fenceContext26(env),p=fence.config;
+  return Boolean(fence.ok&&p&&(!env.ASTRA_ECONOMY_V2_START_DAY||env.ASTRA_ECONOMY_V2_START_DAY===p.start_day)
+    &&!(p.enabled&&p.start_day&&dayMSK()>=p.start_day&&!POLICY_TRUE(env.ASTRA_ECONOMY_V2_ENABLED)));
 }
 async function broadcast(env){return runBroadcast28(env);}
 
@@ -26443,7 +26472,7 @@ async function health251(env,{base,tarot,registry,validateArt,forecastActive}){
  if(owner.configured)require(owner.ready,'OWNER_BINDING_UNVERIFIED');
  const shop=await commerceStatus251(env);state.stars_configured=shop.configured;state.stars_ready=shop.live_ready;state.stars_shop_enabled=shop.worker_enabled&&shop.database_enabled;state.stars_configuration_ready=shop.safe;
  require(shop.safe,'STARS_GATES_OR_APPROVAL_MISMATCH');
- require(!yes(env.ASTRA_DAILY_DELIVERY_ENABLED)&&base.broadcast_delivery_allowed===false,'BROADCAST_MUST_REMAIN_OFF');require(!yes(env.ASTRA_TAROT25_QUESTIONS_TEST_MODE)&&tarot.questions_enabled===0,'QUESTIONS_MUST_REMAIN_OFF');
+ require(yes(env.ASTRA_DAILY_DELIVERY_ENABLED)===base.broadcast_delivery_allowed,'BROADCAST_NOT_READY');require(!yes(env.ASTRA_TAROT25_QUESTIONS_TEST_MODE)&&tarot.questions_enabled===0,'QUESTIONS_MUST_REMAIN_OFF');
  state.blockers=[...new Set(blockers)];state.ready=state.blockers.length===0;state.public_ready=state.ready;state.readiness_scope='operational_checks_only';state.platform_metrics='NOT_ATTESTED_BY_HEALTH';
  return Response.json(state,{status:state.ready?200:503,headers:{'Cache-Control':'no-store'}});
 }
@@ -29956,9 +29985,27 @@ var Astra3 = (() => {
     const amount = angle % 30;
     return signs[sign] + " " + (amount >= 29.995 ? "≈30°" : degree(amount));
   }
+  function checkPolarAsc(birth, asc) {
+    if (Math.abs(birth.lat) < 65) return false;
+    const t = new AstroTime(new Date(birth.utc));
+    let changesSign = false;
+    for (const seconds of [-30, 30]) {
+      const sample = angles(t.AddDays(seconds / 86400), birth.lat, birth.lon).asc;
+      const drift = Math.abs((sample - asc + 540) % 360 - 180);
+      if (!Number.isFinite(drift) || drift > 5) {
+        throw Error("В этом месте даже полминуты сильно меняют восходящую точку. Надёжно определить дома нельзя. Карта не оформлена.");
+      }
+      if (Math.floor(sample / 30) !== Math.floor(asc / 30)) changesSign = true;
+    }
+    return changesSign;
+  }
   function natal(birth) {
     const { asc, mc, offset, historic, positions, aspects } = chart(birth);
-    const nearEdge = [asc, mc, ...positions.map((p) => p.lon)].some((lon) => Math.min(lon % 30, 30 - lon % 30) < 0.05);
+    const unstableSign = checkPolarAsc(birth, asc);
+    const nearEdge = ["ASC", "MC", ...names].filter((name, index) => {
+      const lon = index === 0 ? asc : index === 1 ? mc : positions[index - 2].lon;
+      return name === "ASC" && unstableSign || Math.min(lon % 30, 30 - lon % 30) < 0.05;
+    });
     const rows = [
       "✦ Натальная карта · Astra Sky 1",
       "Тропический зодиак · Whole Sign · " + birth.zone + " (UTC" + offset + ")",
@@ -29977,7 +30024,10 @@ var Astra3 = (() => {
       "Время и часовой пояс особенно важны для ASC и домов. Округление до сотых не гарантирует такую точность."
     ];
     if (historic) rows.push("До 1970 года данные часовых поясов могут быть неполными. Сверьте смещение UTC с историческими данными места рождения.");
-    if (nearEdge) rows.push("Есть положение у границы знака. Небольшая погрешность может изменить интерпретацию.");
+    if (nearEdge.length) {
+      rows.push("Положения у границы знака — " + nearEdge.join(", ") + ". Небольшая погрешность может изменить знак.");
+      if (nearEdge.includes("ASC")) rows.push("При смене знака ASC изменятся все дома.");
+    }
     rows.push(
       "",
       "✧ Символическая интерпретация",

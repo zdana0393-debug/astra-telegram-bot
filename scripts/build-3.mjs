@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 import {build} from 'esbuild';
+import {deliveryReady3} from './lib/health-broadcast3.mjs';
 import {publicParent251,build251,apply251,registryLiteral251} from './build-astra251.mjs';
 import {buildWebhook251,applyWebhook251} from './build-astra251-webhook.mjs';
 import {ux3} from './ux3.mjs';
@@ -93,6 +94,16 @@ export async function build3(){
        'if(!previous&&await Astra3.eligibleDay(env,Astra3.today(env),p.start_day))await capturePolicyEvent(env,event,update.update_id,Astra3.today(env),p,false);');
   once('AND d.day=?) ON CONFLICT(update_id) DO NOTHING`).bind(updateId,day,event.source,event.id,event.signSelection?1:0,day).run();',
        'AND d.day>=?) AND NOT EXISTS(SELECT 1 FROM astra_policy_events later WHERE later.telegram_id=u.telegram_id AND later.day>?) ON CONFLICT(update_id) DO NOTHING`).bind(updateId,day,event.source,event.id,event.signSelection?1:0,day,day).run();');
+  // Older Workers could commit the next day before an earlier update arrived.
+  // Leave those events pending for review. The SQL guard forbids backdating a
+  // missing day, but a committed day may still need its processed marker.
+  const pending='e.legacy=0 AND e.processed=0 AND u.zodiac IS NOT NULL';
+  const payable=pending+' AND e.day>=(SELECT start_day FROM astra_patch26 WHERE singleton=1) AND ('+
+    'NOT EXISTS(SELECT 1 FROM astra_bonus_days26 later WHERE later.telegram_id=e.telegram_id AND later.day>e.day) OR '+
+    'EXISTS(SELECT 1 FROM astra_bonus_days26 paid WHERE paid.telegram_id=e.telegram_id AND paid.day=e.day))';
+  // Both the three-day batch and its retry check must apply the same rule.
+  for(const tail of [' AND e.update_id IN(SELECT min(update_id)'," LIMIT 1').bind(owner).first())throw Error('Bonus backlog"])
+    once(pending+tail,payable+tail);
   once('recordActivity(env,event.id,activityDay(new Date(acceptedAt)),event.source)','recordActivity(env,event.id,Astra3.today(env),event.source)');
   once('async function policySummary(env,owner,today=activityDay()){','async function policySummary(env,owner,today=Astra3.today(env)){');
   once("async function bonus(env,id){const p=await readPolicy(env);if(!p.activated)await bonusCommand26(env,id,'legacy_daily');","async function bonus(env,id){const p=await readPolicy(env);if(!p.activated&&await legacyDay3(env,id))await bonusCommand26(env,id,'legacy_daily',{day:Astra3.today(env)});");
@@ -109,7 +120,7 @@ export async function build3(){
     once(signal,"redirect:'manual',"+signal);
   }
   // Include a precise declaration of which legacy code is preserved.
-  code=ux3(code);
+  code=deliveryReady3(ux3(code));
   code='// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;
   const stats={version:'3.0.0-rc.1',schema_objects:full.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),

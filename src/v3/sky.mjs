@@ -1,6 +1,6 @@
 import { AstroTime, Illumination, MoonPhase } from './sky/astronomy-engine-2.1.19.mjs';
 import { birthHelp, parseBirth, resolveLocal } from './sky/calendar.mjs';
-import { chart } from './sky/coordinates.mjs';
+import { angles, chart } from './sky/coordinates.mjs';
 
 export { birthHelp, parseBirth };
 
@@ -62,10 +62,32 @@ function zodiac(angle) {
   return signs[sign] + ' ' + (amount >= 29.995 ? '≈30°' : degree(amount));
 }
 
+// Near the polar circles the rising point can turn rapidly or switch branches.
+// The input is precise to one minute. Reject a drift above 1/6 of a sign
+// within either half-minute before the bot can quote a price. Only recompute
+// the angles, not the planets. A singularity at either endpoint also aborts.
+function checkPolarAsc(birth, asc) {
+  if (Math.abs(birth.lat) < 65) return false;
+  const t = new AstroTime(new Date(birth.utc));
+  let changesSign = false;
+  for (const seconds of [-30, 30]) {
+    const sample = angles(t.AddDays(seconds / 86400), birth.lat, birth.lon).asc;
+    const drift = Math.abs((sample - asc + 540) % 360 - 180);
+    if (!Number.isFinite(drift) || drift > 5) {
+      throw Error('В этом месте даже полминуты сильно меняют восходящую точку. Надёжно определить дома нельзя. Карта не оформлена.');
+    }
+    if (Math.floor(sample / 30) !== Math.floor(asc / 30)) changesSign = true;
+  }
+  return changesSign;
+}
+
 export function natal(birth) {
   const { asc, mc, offset, historic, positions, aspects } = chart(birth);
-  const nearEdge = [asc, mc, ...positions.map(p => p.lon)].some(lon =>
-    Math.min(lon % 30, 30 - lon % 30) < 0.05);
+  const unstableSign = checkPolarAsc(birth, asc);
+  const nearEdge = ['ASC', 'MC', ...names].filter((name, index) => {
+    const lon = index === 0 ? asc : index === 1 ? mc : positions[index - 2].lon;
+    return (name === 'ASC' && unstableSign) || Math.min(lon % 30, 30 - lon % 30) < 0.05;
+  });
   const rows = [
     '✦ Натальная карта · Astra Sky 1',
     'Тропический зодиак · Whole Sign · ' + birth.zone + ' (UTC' + offset + ')',
@@ -86,7 +108,10 @@ export function natal(birth) {
     'Время и часовой пояс особенно важны для ASC и домов. Округление до сотых не гарантирует такую точность.'
   ];
   if (historic) rows.push('До 1970 года данные часовых поясов могут быть неполными. Сверьте смещение UTC с историческими данными места рождения.');
-  if (nearEdge) rows.push('Есть положение у границы знака. Небольшая погрешность может изменить интерпретацию.');
+  if (nearEdge.length) {
+    rows.push('Положения у границы знака — ' + nearEdge.join(', ') + '. Небольшая погрешность может изменить знак.');
+    if (nearEdge.includes('ASC')) rows.push('При смене знака ASC изменятся все дома.');
+  }
   rows.push('', '✧ Символическая интерпретация',
     'В этом чтении Солнце задаёт тему «' + themes[positions[0].house - 1] +
     '», а Луна обращает внимание на тему «' + themes[positions[1].house - 1] + '».',

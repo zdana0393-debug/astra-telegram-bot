@@ -29,7 +29,7 @@ export function position(body, time) {
   return Ecliptic(body === 'Pluto' ? plutoVector(time) : GeoVector(body, time, true));
 }
 
-function angles(time, latitude, longitude) {
+export function angles(time, latitude, longitude) {
   const theta = (15 * SiderealTime(time) + longitude) * rad;
   const phi = latitude * rad;
   const matrix = Rotation_EQD_ECT(time).rot;
