@@ -1,27 +1,60 @@
 // Only inspect Telegram's envelope here. Economic operations still check their own proofs.
 const enc = new TextEncoder();
 const isId = n => Number.isSafeInteger(n) && n>0 && n<2**52;
-const clean = m => !(m.sender_chat || m.via_bot || m.forward_origin || m.forward_date ||
-  m.forward_from || m.forward_from_chat || m.is_automatic_forward || m.business_connection_id);
-const personal = (chat,from) => chat?.type==='private' && isId(chat.id) &&
-  chat.id===from?.id && from.is_bot===false;
+const record = o => o!==null && typeof o==='object' && !Array.isArray(o) &&
+  (Object.getPrototypeOf(o)===Object.prototype || Object.getPrototypeOf(o)===null);
+const token = (s,n) => typeof s==='string' && s.length>0 && s.length<=n &&
+  !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(s);
+const bytes = (s,n) => token(s,n) && enc.encode(s).length<=n;
+const human = from => record(from) && isId(from.id) && from.is_bot===false;
+const ownBot = (from,botId) => record(from) && from.is_bot===true && isId(from.id) && from.id===botId;
+const personal = (chat,from) => human(from) && chat.id===from.id;
+const indirect = ['sender_chat','via_bot','forward_origin','forward_date','forward_from',
+  'forward_from_chat','forward_from_message_id','forward_signature','forward_sender_name',
+  'is_automatic_forward','business_connection_id','sender_business_bot','is_from_offline'];
+const clean = m => record(m) && isId(m.message_id) && record(m.chat) &&
+  m.chat.type==='private' && isId(m.chat.id) && !indirect.some(key=>Object.hasOwn(m,key));
+const invoice = p => record(p) && typeof p.currency==='string' && /^[A-Z]{3}$/.test(p.currency) &&
+  Number.isSafeInteger(p.total_amount) && p.total_amount>0 && bytes(p.invoice_payload,128);
+const receipt = p => invoice(p) && p.currency==='XTR' && token(p.telegram_payment_charge_id,512);
 
-export function supportedUpdate(u) {
-  if (!u || !Number.isSafeInteger(u.update_id) || u.update_id<0 ||
-      [u.message,u.callback_query,u.pre_checkout_query].filter(Boolean).length!==1 ||
-      u.edited_message || u.channel_post || u.business_message) return false;
-  const q=u.callback_query, p=u.pre_checkout_query, m=u.message;
-  if(p) return isId(p.from?.id) && !p.from.is_bot && typeof p.id==='string' && p.id.length>0 && p.id.length<=256;
-  if(q) return personal(q.message?.chat,q.from) && clean(q.message) &&
-      isId(q.message.message_id) && typeof q.id==='string' && q.id.length>0 && q.id.length<=256 &&
-      typeof q.data==='string' && q.data.length>0 && enc.encode(q.data).length<=64 &&
-      !/[\x00-\x1f\x7f]/.test(q.data) && !q.inline_message_id;
-  if(!clean(m)) return false;
-  // RefundedPayment may be emitted by Telegram as a service message without a user sender.
-  if(m.refunded_payment) return !m.successful_payment && m.chat?.type==='private' && isId(m.chat.id);
-  if(!personal(m.chat,m.from))return false;
-  return !!m.successful_payment || (typeof m.text==='string' && m.text.length>0 &&
-      m.text.length<=8192 && !m.text.includes('\0'));
+export function supportedUpdate(u,botId) {
+  // Telegram sends exactly one event alongside update_id. Never select a handler
+  // by truthiness when another (even null) event is also present.
+  if (!record(u) || !Object.hasOwn(u,'update_id') || Object.keys(u).length!==2 ||
+      !Number.isSafeInteger(u.update_id) || u.update_id<0) return false;
+  if(Object.hasOwn(u,'pre_checkout_query')){
+    const p=u.pre_checkout_query;
+    // A well-formed but ineligible order still needs an explicit negative answer.
+    return invoice(p) && human(p.from) && token(p.id,256);
+  }
+  if(Object.hasOwn(u,'callback_query')){
+    const q=u.callback_query;
+    if(!record(q) || !token(q.id,256) || !bytes(q.data,64) ||
+       Object.hasOwn(q,'inline_message_id') || Object.hasOwn(q,'game_short_name'))return false;
+    const m=q.message;
+    if(!clean(m) || !personal(m.chat,q.from))return false;
+    // Telegram's InaccessibleMessage has date=0 and no author. If the original
+    // message is available, the author of its keyboard must be this bot.
+    if(Object.hasOwn(m,'from'))return ownBot(m.from,botId) && isId(m.date);
+    return !Object.hasOwn(m,'date') || m.date===0;
+  }
+  if(!Object.hasOwn(u,'message'))return false;
+  const m=u.message;
+  if(!clean(m) || !isId(m.date))return false;
+  const paid=Object.hasOwn(m,'successful_payment'), refunded=Object.hasOwn(m,'refunded_payment');
+  if(paid || refunded){
+    if((paid && refunded) || (Object.hasOwn(m,'text') && m.text!==''))return false;
+    // The private chat identifies the owner of a refund service message.
+    // Telegram may omit the sender. Never use a different user's identity.
+    if(refunded)return receipt(m.refunded_payment) &&
+      (!Object.hasOwn(m,'from') || personal(m.chat,m.from) || ownBot(m.from,botId));
+    return personal(m.chat,m.from) && receipt(m.successful_payment);
+  }
+  if(!personal(m.chat,m.from) || typeof m.text!=='string' || !m.text.length ||
+     m.text.length>8192 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]/u.test(m.text))return false;
+  // The 4096-character limit counts an astral character once.
+  return m.text.length<=4096 || Array.from(m.text).length<=4096;
 }
 
 export function matches(actual,expected) {
@@ -31,25 +64,75 @@ export function matches(actual,expected) {
   return diff===0;
 }
 
+// JSON.parse keeps only the last of two identically named fields. Inspect the
+// already valid JSON tokens as well, including escaped keys and nested objects.
+function unambiguous(text){
+  const tokens=/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?|[{}\[\]]/g;
+  const stack=[];
+  for(let part;(part=tokens.exec(text));){
+    const ch=part[0][0];
+    if(ch==='{' || ch==='['){
+      if(stack.length>=48)return false;
+      stack.push(ch==='{'?new Set():null);
+    }else if(ch==='}' || ch===']'){
+      stack.pop();
+    }else if(part[1]){
+      const raw=part[0].slice(0,-part[1].length);
+      const key=raw.includes('\\')?JSON.parse(raw):raw.slice(1,-1);
+      const keys=stack[stack.length-1];
+      if(keys.has(key) || key==='__proto__' || /[\ud800-\udfff]/u.test(key))return false;
+      keys.add(key);
+      // A fractional spelling can round to a different user's exact integer.
+      if(/^(?:id|update_id|message_id|total_amount|date)$/.test(key)){
+        let at=tokens.lastIndex;
+        while(/\s/.test(text[at]))at++;
+        if(/[-\d]/.test(text[at])){
+          while(/[-\d]/.test(text[at]))at++;
+          if(/[.eE]/.test(text[at]))return false;
+        }
+      }
+    }else if(/\\u[dD][89a-fA-F]/.test(part[0]) && /[\ud800-\udfff]/u.test(JSON.parse(part[0]))){
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function readJson(request,limit=128*1024) {
   const reject=status=>new Response('Invalid request',{status,headers:{'Cache-Control':'no-store'}});
   const length=request.headers.get('Content-Length');
-  if(length && (!/^\d+$/.test(length)||Number(length)>limit))return reject(413);
-  if(!request.body || request.headers.has('Content-Encoding'))return reject(400);
-  const reader=request.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true});
-  let text='',size=0;
+  if(!Number.isSafeInteger(limit) || limit<1 || limit>128*1024)return reject(413);
+  if(length!==null && !/^\d+$/.test(length))return reject(400);
+  if(Number(length)>limit)return reject(413);
+  const type=request.headers.get('Content-Type')||'';
+  if(!request.body || request.bodyUsed || request.body.locked || request.headers.has('Content-Encoding') ||
+     type.split(';').some(p=>/^\s*charset\b/i.test(p) && !/^\s*charset\s*=\s*(?:"utf-?8"|utf-?8)\s*$/i.test(p)))return reject(400);
+  let reader,text='',size=0,complete=false,empty=0;
   try {
+    reader=request.body.getReader();
+    const decoder=new TextDecoder('utf-8',{fatal:true});
     for(;;) {
       const {value,done}=await reader.read();
-      if(done)break;
+      if(done){complete=true;break;}
+      if(!(value instanceof Uint8Array))return reject(400);
+      if(!value.byteLength){if(++empty>32)return reject(400);continue;}
+      empty=0;
       size+=value.byteLength;
-      if(size>limit){await reader.cancel();return reject(413);}
+      if(size>limit)return reject(413);
+      if(length!==null && size>Number(length))return reject(400);
       text+=decoder.decode(value,{stream:true});
     }
-    const data=JSON.parse(text+decoder.decode());
-    return data && typeof data==='object' && !Array.isArray(data) ? data : reject(400);
+    if(length!==null && size!==Number(length))return reject(400);
+    text+=decoder.decode();
+    const data=JSON.parse(text);
+    return record(data) && unambiguous(text) ? data : reject(400);
   }catch{return reject(400);}
-  finally{reader.releaseLock();}
+  finally{
+    if(reader){
+      if(!complete)void reader.cancel().catch(()=>{});
+      reader.releaseLock();
+    }
+  }
 }
 
 export const moscow='Europe/Moscow';
@@ -115,7 +198,7 @@ export async function throttled(env,u){
   if(!env.ASTRA_RATE_LIMIT||u.pre_checkout_query||u.message?.successful_payment||u.message?.refunded_payment)return false;
   const text=u.message?.text?.trim();
   if(['/stop','/cancel','/delete','/privacy','/paysupport'].includes(text)||
-     /^(?:erase3:|shell:(?:consent28:stop|notifications:disable|v:cancel:))/.test(u.callback_query?.data||''))return false;
+     /^(?:erase3:\d{1,12}:[a-f0-9]{24}|shell:(?:privacy|consent28:stop|notifications:disable|v:cancel:[a-f0-9]{24}))$/.test(u.callback_query?.data||''))return false;
   const id=u.message?.from?.id??u.callback_query?.from?.id;
   const key=await keyed({...env,ASTRA_RESULT_KEY:env.ASTRA_BONUS_FENCE_KEY},'astra3:rate',id);
   const verdict=await env.ASTRA_RATE_LIMIT.limit({key});

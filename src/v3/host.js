@@ -27,13 +27,52 @@ async function legacyDay3(env,id){
 async function protectInternal3(request,env,url){
   const key=env.ASTRA_ADMIN_KEY;
   if(request.method!=='POST'||url.search||typeof key!=='string'||key.length<32||
+     key!==key.trim()||/[\x00-\x1f\x7f]/.test(key)||
      !Astra3.matches(request.headers.get('Authorization'),'Bearer '+key))
     return new Response('Forbidden',{status:403});
+  const target=url.pathname;
+  const invalid=()=>new Response('Invalid request',{status:400});
+  if(!/^\/internal\/(?:integrity|economy\/(?:policy|fence)|payments\/(?:configure|shop|status|refund|reconcile|purge|retry-refund))$/.test(target))
+    return new Response('Not found',{status:404});
+  if(!request.body&&(target!=='/internal/integrity'||request.headers.has('Content-Encoding')||
+      Number(request.headers.get('Content-Length'))!==0))return invalid();
   if(request.body){
     const data=await Astra3.readJson(request,16384);
     if(data instanceof Response)return data;
-    request=new Request(request.url,{method:'POST',headers:request.headers,body:JSON.stringify(data)});
+    // The pre-3.0 shop treated a missing or mistyped "enabled" as false.
+    // Require explicit types before reaching any mutation or Telegram API.
+    if(target==='/internal/payments/shop'&&typeof data.enabled!=='boolean')return invalid();
+    if(target==='/internal/payments/refund'&&(typeof data.charge_id!=='string'||!data.charge_id.trim()||data.charge_id.length>512))return invalid();
+    if(target==='/internal/payments/retry-refund'&&
+       (typeof data.charge_hash!=='string'||!/^[a-f0-9]{64}$/.test(data.charge_hash)))return invalid();
+    if(target==='/internal/payments/purge'&&data.dry_run!==undefined&&typeof data.dry_run!=='boolean')return invalid();
+    if(target==='/internal/payments/reconcile'&&(
+       (data.offset!==undefined&&(!Number.isSafeInteger(data.offset)||data.offset<0||data.offset>Number.MAX_SAFE_INTEGER-5))||
+       (data.recover_archived!==undefined&&typeof data.recover_archived!=='boolean')))return invalid();
+    request=new Request(request.url,{method:'POST',headers:{Authorization:request.headers.get('Authorization'),
+      'Content-Type':'application/json'},body:JSON.stringify(data)});
   }
   if(!await env[Symbol.for('astra251.schema-check')]())return new Response('Unavailable',{status:503});
   return request;
+}
+
+// Uniform response headers also cover authentication failures, legacy routes
+// and empty-body requests. Never propagate runtime errors to public callers.
+async function privateHttp3(request,run){
+  let response;
+  try{
+    response=await run();
+    if(!(response instanceof Response))throw Error('MISSING_RESPONSE');
+  }catch{
+    response=request.method==='GET'&&new URL(request.url).pathname==='/health'?
+      Response.json({ready:false,public_ready:false,full_schema_ready:false,blockers:['HEALTH_UNAVAILABLE']},{status:503}):
+      new Response('Service unavailable',{status:503});
+  }
+  const headers=new Headers(response.headers);
+  headers.set('Cache-Control','no-store');
+  headers.set('Referrer-Policy','no-referrer');
+  headers.set('X-Content-Type-Options','nosniff');
+  headers.set('X-Robots-Tag','noindex, nofollow');
+  headers.set('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
 }

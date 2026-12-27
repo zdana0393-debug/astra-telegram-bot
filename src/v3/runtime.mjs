@@ -6,12 +6,13 @@ import {artInfo,artFile} from './art.mjs';
 import {plates3} from './plates.mjs';
 import {today,digest,matches} from './guard.mjs';
 export * from './guard.mjs';
+export * from './sharing.mjs';
 export {sendDeck3} from './deck.mjs';
 export {cleanup3};
 
 export const history={'v3:portrait':'Символический портрет','v3:pair':'Совместимость','v3:natal':'Натальная карта',
   'v3:orbit':'Архив орбиты','v3:meridian':'Архив меридиана','admin:grant':'Начисление владельца','tarot:v25':'Расклад Таро'};
-export const privacy='Телефон и фотографии не нужны. В досье хранятся часовой пояс, результаты и коллекция. Анкета добровольна. Черновик доступен 30 минут, ответы заменяются текстом при подготовке предложения. Для карты обрабатываются дата, время, координаты и пояс рождения. Исходная строка не записывается в D1. Результат содержит пояс и положения светил. Портрет и карта хранятся до /delete. Совместимость доступна 24 часа, дольше только по вашему выбору. Для бесплатного повтора до /delete сохраняем защищённый отпечаток данных, цену и время. Истёкшие тексты и черновики очищаются порциями при работе Cron. Без него физическое удаление задерживается. Секретные награды защищены теми же 30-дневными отметками, что и бонусы.';
+export const privacy='Телефон, имя и фотографии не нужны. В досье хранятся часовой пояс, результаты и коллекция. Анкета добровольна. Черновик доступен 30 минут, ответы заменяются текстом при подготовке предложения. Для карты обрабатываются дата, время, координаты и пояс рождения. Исходная строка не записывается в D1. Она остаётся в чате Telegram, откуда её можно удалить вручную. Результат содержит пояс и положения светил. Портрет и карта хранятся до /delete. Совместимость доступна 24 часа, дольше только по вашему выбору. Для бесплатного повтора до /delete сохраняем защищённый отпечаток данных, цену и время. Истёкшие тексты и черновики очищаются порциями при работе Cron. Без него физическое удаление задерживается. Секретные награды защищены теми же 30-дневными отметками, что и бонусы. Новые ссылки приглашений скрывают ваш Telegram ID. В старых ссылках вида ref_ он виден. Возьмите новую ссылку через «Пригласить друга».';
 const kindName={portrait:'Символический портрет',pair:'Совместимость',natal:'Натальная карта'};
 const title=r=>kindName[r.kind]+(r.extended?' · подробнее':'');
 const shortDate=r=>new Date(r.created_at*1000).toISOString().slice(0,10);
@@ -35,6 +36,7 @@ const notify=async(env,id,asset,tg)=>{
     if(!Object.hasOwn(plates3,asset))return;
     const form=new FormData();
     form.set('chat_id',String(id));
+    form.set('protect_content','true');
     form.set('caption',info.alt_text);
     form.set('photo',new Blob([Uint8Array.from(atob(plates3[asset]),c=>c.charCodeAt(0))],{type:'image/jpeg'}),'astra.jpg');
     const test=env.ASTRA_TELEGRAM_TEST_MODE===true||env.ASTRA_TELEGRAM_TEST_MODE==='true';
@@ -51,9 +53,16 @@ function lunar(day,zone) {
 }
 
 export function create3(host){
+  // A stale personal button or an unkeyed /birth retry must never register
+  // someone again after /delete. Registration belongs to the start flow.
+  const missing=(env,id)=>host.screen(env,id,'Профиль недоступен','Чтобы продолжить, откройте /start и выберите знак.',[],'home');
+  const current=async(env,user)=>!!await env.DB.prepare('SELECT 1 FROM astra_user_policy WHERE telegram_id=? AND generation=?')
+    .bind(user.id,user.generation).first();
   async function page(env,id,route,q){
     if(!/^(?:v:|self$|dossier$|about$|trust(?:$|:)|team$|faq(?:$|:)|forecast(?:$|:))/.test(route))return false;
+    let user;
     const show=async(header,body,rows=[],parent='home',art=null)=>{
+      if(user&&!await current(env,user))return missing(env,id);
       const m=await host.screen(env,id,header,body,rows,parent);
       if(art)await notify(env,id,art,host.tg);
       return m;
@@ -77,16 +86,14 @@ export function create3(host){
       const item=faq?topics[Number(faq[1])]:topics.find(row=>row[0]===route.slice(6));
       if(item)return show(item[2],item[4],item[0]==='privacy'?[[btn('Мои данные','privacy')]]:item[0]==='stars'?[[btn('Условия','stars:terms'),btn('Помощь','stars:support')]]:[],faq?'faq':'trust');
     }
-    const user=await store3(env,id);
-    if(!user)return host.welcome(env,id);
-    if(env.v3Clock?.generation&&env.v3Clock.generation!==user.generation)return show('Профиль изменился','Вернитесь в меню.');
+    user=await store3(env,id);
+    if(!user||env.v3Clock?.generation!==user.generation)return missing(env,id);
     const day=today(env);
     const outdated=()=>show('Обновите экран',stale,[[btn('Продолжить','v:resume'),btn('Результаты','v:list:0')]],'self');
-    const current=async()=>!!await env.DB.prepare('SELECT 1 FROM astra_user_policy WHERE telegram_id=? AND generation=?').bind(id,user.generation).first();
     const native=async(r)=>{
-      if(!r||!await current())return outdated();
+      if(!r||!await user.readable(r))return outdated();
       const rows=[];
-      if(r.kind==='pair'&&!r.saved)rows.push([btn('Сохранить в досье','v:save:'+r.id)]);
+      if(r.kind==='pair'&&!r.saved)rows.push([btn('Сохранить в досье','v:save:'+r.saveToken)]);
       if(enabled(env)&&r.kind==='natal'&&r.price===55&&r.created_at+86400>now()&&!r.correctionOf&&!r.corrected)
         rows.push([btn('Исправить данные','v:fix:'+r.id)]);
       rows.push([btn('Все результаты','v:list:0')]);
@@ -135,7 +142,7 @@ export function create3(host){
     if(route==='v:natal'||/^v:fix:[a-f0-9]{24}$/.test(route)){
       if(!enabled(env))return show('Натальная карта','Расчёты проходят проверку. Ввод данных и покупка закрыты. Ранее сохранённые карты можно открыть в досье.',[[btn('Результаты','v:list:0')]],'dossier');
       const fix=route.startsWith('v:fix:')?route.slice(6):'';
-      if(fix){const r=await user.result(fix);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
+      if(fix){const r=await user.result(fix,true);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
       return show('Натальная карта','Положения планет, ASC, MC, дома Whole Sign и аспекты. Нужны точное местное время, дата, координаты и часовой пояс. Проверьте ввод до подтверждения. Одна поправка в течение суток бесплатна.\n\nНачав, вы разрешаете расчёт и замену текущего черновика. В D1 сохраняются текст карты и защищённый отпечаток до /delete. Исходную строку рождения в D1 не пишем. Подробности в /privacy.',[
         [btn(fix?'Согласен · исправить':'Согласен · расчёт за 55 ✨','v:begin:natal:0'+(fix?':'+fix:''))],[btn('Мои результаты','v:list:0')]],'dossier','natal');
     }
@@ -143,8 +150,13 @@ export function create3(host){
     if(begin){
       const [,kind,ext,fix]=begin;
       if(!q||kind==='natal'&&(!enabled(env)||ext!=='0')||fix&&kind!=='natal')return outdated();
-      if(fix){const r=await user.result(fix);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
-      const draft=await user.begin(kind,{extended:ext==='1',answers:[],correctionOf:fix||null});
+      if(fix){const r=await user.result(fix,true);if(r?.kind!=='natal'||r.corrected||r.price!==55||r.created_at+86400<=now())return outdated();}
+      let draft;
+      try{draft=await user.begin(kind,{extended:ext==='1',answers:[],correctionOf:fix||null});}
+      catch(error){
+        if(String(error?.message).includes('ASTRA3_STALE'))return outdated();
+        throw error;
+      }
       return draft?question(draft):show('Хранилище временно недоступно','Списания нет. Готовые результаты доступны в досье.',[],'dossier');
     }
     const answer=/^v:(a|back|ok):([a-f0-9]{24}):(\d{1,2})(?::(\d{1,2}))?$/.exec(route);
@@ -175,8 +187,9 @@ export function create3(host){
     const entry=/^v:(save|read):([a-f0-9]{24})$/.exec(route);
     if(entry){
       if(entry[1]==='save'){
-        if(!await user.save(entry[2]))return outdated();
-        return show('Отчёт в досье','Он доступен до удаления профиля.',[[btn('Открыть','v:read:'+entry[2])]],'v:list:0');
+        const receipt=await user.archive(entry[2]);
+        if(!receipt)return outdated();
+        return show('Отчёт в досье','Он доступен до удаления профиля.',[[btn('Открыть','v:read:'+receipt)]],'v:list:0');
       }
       return native(await user.result(entry[2]));
     }
@@ -226,6 +239,7 @@ export function create3(host){
       if(!row)return host.insufficient(env,id,4,'forecast');
     }
     // Never regenerate a purchased edition. Pre-3.0 orders retain their original wording.
+    if(!await current(env,user))return missing(env,id);
     await host.forecast(env,id,row.result_text,[[btn('Архив редкого','v:cards:0'),btn('Иные даты','v:forecasts:0')]]);
     const card=JSON.parse(row.source_tags).astra3?.card;
     if(card)await notify(env,id,card.asset_id,host.tg);
@@ -238,8 +252,7 @@ export function create3(host){
     const t=m.text?.trim()||'',id=m.from.id;
     if(!/^(?:\/birth|\/zone|\/cancel)(?:\s|$)/.test(t)&&!['орбита','меридиан'].includes(t.toLowerCase()))return false;
     const user=await store3(env,id);
-    if(!user)return host.welcome(env,id);
-    if(env.v3Clock?.generation!==user.generation)return host.screen(env,id,'Профиль изменился','Вернитесь в меню.',[],'home');
+    if(!user||env.v3Clock?.generation!==user.generation)return missing(env,id);
     if(t.startsWith('/zone'))return t==='/zone'?page(env,id,'v:zone'):setZone(env,user,t.slice(5).trim());
     const draft=await user.draft();
     if(t.startsWith('/cancel')){

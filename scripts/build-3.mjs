@@ -6,6 +6,8 @@ import {gzipSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 import {build} from 'esbuild';
 import {deliveryReady3} from './lib/health-broadcast3.mjs';
+import {httpPrivacy3} from './lib/http-privacy3.mjs';
+import {sharing3} from './lib/sharing3.mjs';
 import {publicParent251,build251,apply251,registryLiteral251} from './build-astra251.mjs';
 import {buildWebhook251,applyWebhook251} from './build-astra251-webhook.mjs';
 import {ux3} from './ux3.mjs';
@@ -107,7 +109,7 @@ export async function build3(){
   once('recordActivity(env,event.id,activityDay(new Date(acceptedAt)),event.source)','recordActivity(env,event.id,Astra3.today(env),event.source)');
   once('async function policySummary(env,owner,today=activityDay()){','async function policySummary(env,owner,today=Astra3.today(env)){');
   once("async function bonus(env,id){const p=await readPolicy(env);if(!p.activated)await bonusCommand26(env,id,'legacy_daily');","async function bonus(env,id){const p=await readPolicy(env);if(!p.activated&&await legacyDay3(env,id))await bonusCommand26(env,id,'legacy_daily',{day:Astra3.today(env)});");
-  once("const update=await request.json();","const update=await Astra3.readJson(request);if(update instanceof Response)return update;if(!Astra3.supportedUpdate(update)||await Astra3.throttled(env,update))return new Response('OK');");
+  once("const update=await request.json();","const update=await Astra3.readJson(request);if(update instanceof Response)return update;if(!Astra3.supportedUpdate(update,Number(String(env.ASTRA_BOT_TOKEN||'').split(':',1)[0]))||await Astra3.throttled(env,update))return new Response('OK');");
   once("request.headers.get('X-Telegram-Bot-Api-Secret-Token')!==env.ASTRA_WEBHOOK_SECRET","!Astra3.matches(request.headers.get('X-Telegram-Bot-Api-Secret-Token'),env.ASTRA_WEBHOOK_SECRET)");
   once("const u=new URL(request.url);\n    if(u.pathname.startsWith('/internal/payments/')", "const u=new URL(request.url);\n    if(u.pathname.startsWith('/internal/')){const guarded=await protectInternal3(request,env,u);if(guarded instanceof Response)return guarded;request=guarded;}\n    if(u.pathname.startsWith('/internal/payments/')");
   once("async function schemaReady(env){if(!env.DB||!activationReady(env))return false;", "async function schemaReady(env){if(!env.DB||!activationReady(env)||!await env[Symbol.for('astra251.schema-check')]())return false;");
@@ -120,7 +122,7 @@ export async function build3(){
     once(signal,"redirect:'manual',"+signal);
   }
   // Include a precise declaration of which legacy code is preserved.
-  code=deliveryReady3(ux3(code));
+  code=httpPrivacy3(sharing3(deliveryReady3(ux3(code))));
   code='// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;
   const stats={version:'3.0.0-rc.1',schema_objects:full.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),

@@ -62,9 +62,12 @@ test('Invitation counts reflect current contracts only, do not leak invitees and
   const summary=await c.click('shell:invite');
   assert.match(summary.text,/В ожидании · 1/);
   assert.match(summary.text,/Подтверждено с начислением · 1/);
-  assert.match(summary.text,/start=ref_12/);
+  assert.match(summary.text,/start=a3_[A-Za-z0-9_-]{59}$/);
+  assert.doesNotMatch(summary.text,/start=ref_/);
   assert.doesNotMatch(summary.text,/688011|688012/);
-  assert.equal((await c.click('shell:invite')).text,summary.text);
+  const repeat=await c.click('shell:invite');
+  assert.equal(repeat.text.split('?start=')[0],summary.text.split('?start=')[0]);
+  assert.notEqual(repeat.text,summary.text);
   const other=await c.click('shell:invite',13);
   assert.match(other.text,/В ожидании · 0/);
   assert.match(other.text,/Подтверждено с начислением · 0/);

@@ -1,6 +1,6 @@
 import {invitationSummary3} from '../src/v3/invites.mjs';
 
-// Keep reviewed reward amounts and the inherited invitation deep link unchanged.
+// Preserve reward amounts. The final sharing adapter replaces the visible ID.
 export function ux3(code){
   const once=(before,after)=>{
     if(code.split(before).length!==2)throw Error('AMBIGUOUS_UX_ANCHOR '+before.slice(0,42));

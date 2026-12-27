@@ -9,9 +9,12 @@ const validId = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
 const validVersion = v => Number.isSafeInteger(v) && v >= 0 && v <= 64;
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2, '0')).join('');
 const draftFields = 'id,kind,version,expires_at,data,sealed,extended,saved,price,correction_of';
-const resultFields = `id,kind,extended,price,snapshot,saved,created_at,expires_at,correction_of,
+const summaryFields = `id,kind,extended,price,saved,created_at,expires_at,correction_of,
  EXISTS(SELECT 1 FROM astra3_results correction WHERE correction.correction_of=astra3_results.id) AS corrected`;
-const visible = 'snapshot IS NOT NULL AND (saved=1 OR expires_at>unixepoch())';
+const resultFields = summaryFields + ',snapshot,coalesce(replay_id,id) AS save_token';
+const visible = `snapshot IS NOT NULL AND (saved=1 OR expires_at>unixepoch())
+ AND EXISTS(SELECT 1 FROM astra_user_policy p WHERE p.telegram_id=astra3_results.telegram_id
+  AND p.generation=astra3_results.generation)`;
 const page = (limit, offset) => [
   Number.isSafeInteger(limit) ? Math.min(25, Math.max(1, limit)) : 10,
   Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
@@ -36,7 +39,9 @@ function draftView(row) {
 function resultView(row) {
   if (!row) return null;
   return {
-    id: row.id, kind: row.kind, extended: !!row.extended, price: row.price, text: row.snapshot,
+    id: row.id, kind: row.kind, extended: !!row.extended, price: row.price,
+    ...(row.snapshot === undefined ? {} : {text:row.snapshot}),
+    ...(row.kind==='pair' && !row.saved && row.save_token ? {saveToken:row.save_token} : {}),
     saved: !!row.saved, created_at: row.created_at, expires_at: row.expires_at, correctionOf: row.correction_of,
     corrected: !!row.corrected
   };
@@ -62,6 +67,8 @@ const confirmSQL = `INSERT INTO astra3_results
 
 export async function store3(env, telegramId) {
   if (!Number.isSafeInteger(telegramId) || telegramId <= 0) return null;
+  const clock = env.v3Clock;
+  if (clock?.id !== undefined && clock.id !== telegramId) return null;
   const sql = (query, ...args) => env.DB.prepare(query).bind(...args);
   const account = await sql(`SELECT u.telegram_id AS id,p.generation,u.zodiac AS sign,u.balance,
       (SELECT soft_cap_bytes FROM astra_tarot30_policy WHERE singleton=1) AS capacity,
@@ -69,7 +76,7 @@ export async function store3(env, telegramId) {
     FROM astra_users u JOIN astra_user_policy p USING(telegram_id)
     LEFT JOIN astra3_zones z ON z.telegram_id=u.telegram_id AND z.generation=p.generation
     WHERE u.telegram_id=? AND u.zodiac IS NOT NULL`, telegramId).first();
-  if (!account) return null;
+  if (!account || (clock?.id !== undefined && clock.generation !== account.generation)) return null;
   const { capacity, ...profile } = account;
   const { id, generation, sign } = profile;
   const owned = (query, ...args) => sql(query, id, generation, ...args);
@@ -186,22 +193,36 @@ export async function store3(env, telegramId) {
   }
 
   async function results(limit = 10, offset = 0) {
-    const query = 'SELECT ' + resultFields + ' FROM astra3_results WHERE telegram_id=? AND generation=? AND '
+    // A page needs only titles and dates. Do not transfer report bodies to the Worker.
+    const query = 'SELECT id,kind,extended,saved,created_at FROM astra3_results WHERE telegram_id=? AND generation=? AND '
       + visible + ' ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?';
-    return (await owned(query, ...page(limit, offset)).all()).results.map(resultView);
+    return (await owned(query, ...page(limit, offset)).all()).results.map(row=>({
+      ...row,extended:!!row.extended,saved:!!row.saved
+    }));
   }
 
-  async function result(token) {
+  async function result(token, summaryOnly = false) {
     if (!validId(token)) return null;
-    return resultView(await owned('SELECT ' + resultFields + ` FROM astra3_results
+    return resultView(await owned('SELECT ' + (summaryOnly ? summaryFields : resultFields) + ` FROM astra3_results
       WHERE telegram_id=? AND generation=? AND id=? AND ` + visible, token).first());
   }
 
-  async function save(token) {
-    if (!validId(token)) return false;
-    return (await owned(`UPDATE astra3_results SET saved=1,expires_at=0 WHERE telegram_id=? AND generation=?
-      AND id=? AND kind='pair' AND ` + visible, token).run()).meta.changes === 1;
+  async function readable(row) {
+    if (!validId(row?.id)) return false;
+    return !!await owned(`SELECT 1 FROM astra3_results WHERE telegram_id=? AND generation=?
+      AND id=? AND expires_at=? AND ` + visible, row.id, row.expires_at).first();
   }
+
+  async function archive(token) {
+    if (!validId(token)) return null;
+    // Recreating an expired pair report reuses its receipt ID. Consent must
+    // identify the current quote, never a button from an earlier lifetime.
+    const row = await writeOne(owned(`UPDATE astra3_results SET saved=1,expires_at=0
+      WHERE telegram_id=? AND generation=? AND kind='pair' AND coalesce(replay_id,id)=?
+      AND ` + visible + ' RETURNING id', token));
+    return row?.id ?? null;
+  }
+  const save = async token => !!await archive(token);
 
   async function setZone(zone) {
     if (typeof zone !== 'string' || zone.length > 64 || !/^(?:UTC|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(zone)) return false;
@@ -258,7 +279,7 @@ export async function store3(env, telegramId) {
     };
   }
 
-  return { ...profile, begin, draft, edit, quote, confirm, cancel, result, results, save, setZone, card, cards, secret, achievements };
+  return { ...profile, begin, draft, edit, quote, confirm, cancel, result, results, readable, archive, save, setZone, card, cards, secret, achievements };
 }
 
 // Expiration is enforced on every read, even between cleanup invocations.

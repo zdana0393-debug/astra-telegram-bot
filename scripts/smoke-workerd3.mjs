@@ -11,7 +11,7 @@ import { configureFence26, approveFenceNotice26 } from '../src/task01/bonus.mjs'
 import { splitSQL30 } from './lib/sql30-bounds.mjs';
 
 const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
-const { Miniflare, Response } = require('miniflare');
+const { Miniflare, Response, convertV4MiniflareOptions } = require('miniflare');
 const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
 const bindings = {
   ASTRA_BOT_TOKEN:'901:OFFLINE_NOT_REAL', ASTRA_TELEGRAM_TEST_MODE:'true',
@@ -27,11 +27,12 @@ const bindings = {
 
 const calls = [];
 let unexpected = 0;
-// Windows workerd 1.20251011 cannot open SQLite under some long sandbox TEMP paths.
+// Keep SQLite near the bundle to avoid long Windows TEMP paths.
 const scratch = mkdtempSync(file('.smoke3-'));
-const launch = () => new Miniflare({
+const launch = () => new Miniflare({...convertV4MiniflareOptions({
   host:'127.0.0.1', port:0, modules:true, scriptPath:file('release/ASTRA_3_WORKER.js'),
-  compatibilityDate:'2025-10-11', bindings, d1Databases:['DB'], d1Persist:scratch,
+  compatibilityDate:'2026-11-03', bindings, d1Databases:['DB'],
+  ratelimits:{ASTRA_RATE_LIMIT:{namespace_id:'38721402',simple:{limit:40,period:10}}},
   // No network fallback. Only the synthetic bot and test methods are accepted.
   outboundService: async request => {
     const url = new URL(request.url);
@@ -60,7 +61,7 @@ const launch = () => new Miniflare({
       {message_id:100 + calls.length, chat:{id:body.chat_id,type:'private'}} : true;
     return Response.json({ok:true,result});
   }
-});
+}),resourcePersistencePath:scratch});
 let runtime = launch();
 const fetchLocal = (path, options) => runtime.dispatchFetch('http://offline.invalid' + path, options);
 const sqlFiles = ['release/ASTRA_2_5_CLEAN_SCHEMA.sql','release/ASTRA_3_UPGRADE_0032.sql','migrations/0033_astra3.sql'];
@@ -126,7 +127,7 @@ async function hook(value, messageId) {
   const update_id = ++seq;
   const message = {from,chat,message_id:messageId ?? seq,date:Math.floor(Date.now()/1000)};
   const update = value.startsWith('/') ? {message:{...message,text:value}} :
-    {callback_query:{id:String(seq),from,message,data:value}};
+    {callback_query:{id:String(seq),from,message:{...message,from:{id:901,is_bot:true}},data:value}};
   const r = await fetchLocal('/telegram-webhook', {method:'POST',
     headers:{'X-Telegram-Bot-Api-Secret-Token':bindings.ASTRA_WEBHOOK_SECRET},
     body:JSON.stringify({update_id,...update})});
@@ -162,11 +163,16 @@ try {
   const status = await h.json();
   console.log('Local health', h.status, status.blockers);
   assert.equal(h.status,200);
+  assert.equal(status.rate_limit_ready,true);
   assert.equal(status.full_schema_ready,true);
   assert.equal(status.stars_shop_enabled,false);
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
   await hook('sign:aries');
+  const invite=await hook('shell:invite');
+  assert.match(invite.text,/\?start=a3_[a-zA-Z0-9_-]{59}$/);
+  assert.equal(invite.protect_content,true);
+  assert.equal(invite.link_preview_options.is_disabled,true);
   const registration = await DB.prepare('SELECT zodiac,balance FROM astra_users WHERE telegram_id=12').first();
   assert.equal(registration.zodiac,'aries');
   await hook('/start');
