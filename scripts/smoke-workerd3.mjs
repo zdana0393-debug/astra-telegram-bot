@@ -1,0 +1,174 @@
+// Run from the repository root after installing pinned, offline-test tooling:
+// npm ci --prefix tools/astra25-wrangler-offline --ignore-scripts --no-audit --no-fund
+// node scripts/smoke-workerd3.mjs
+// Nothing from the host environment is passed as a Worker binding.
+import { createRequire } from 'node:module';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+import assert from 'node:assert/strict';
+import { configureFence26, approveFenceNotice26 } from '../src/task01/bonus.mjs';
+import { splitSQL30 } from './lib/sql30-bounds.mjs';
+
+const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
+const { Miniflare, Response } = require('miniflare');
+const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
+const bindings = {
+  ASTRA_BOT_TOKEN:'901:OFFLINE_NOT_REAL', ASTRA_TELEGRAM_TEST_MODE:'true',
+  ASTRA_ADMIN_KEY:'TEST_ONLY_ADMIN_LOCAL_NOT_A_REAL_KEY_901',
+  ASTRA_WEBHOOK_SECRET:'TEST_ONLY_LOCAL_WEBHOOK_901', ASTRA_BONUS_FENCE_KEY:'TEST_ONLY_LOCAL_FENCE_901_0123456789',
+  ASTRA_BONUS_FENCE_NOTICE_ACK:'APPROVED_BONUS_FENCE_30_DAYS',
+  ASTRA_FORECAST_START_DAY:'2026-01-01', ASTRA_FORECAST_COMPACT_START_DAY:'2026-01-01',
+  ASTRA_TAROT25_ENABLED:'true', ASTRA_TAROT25_STORAGE_TEST_MODE:'true',
+  ASTRA_TAROT25_INDEPENDENT_TEST_MODE:'true', ASTRA_TAROT_ART_ENABLED:'false',
+  ASTRA_NATAL_APPROVED:'SKY1_VALIDATED'
+};
+
+const calls = [];
+let unexpected = 0;
+// Windows workerd 1.20251011 cannot open SQLite under some long sandbox TEMP paths.
+const scratch = mkdtempSync(file('.smoke3-'));
+const launch = () => new Miniflare({
+  host:'127.0.0.1', port:0, modules:true, scriptPath:file('release/ASTRA_3_WORKER.js'),
+  compatibilityDate:'2025-10-11', bindings, d1Databases:['DB'], d1Persist:scratch,
+  // No network fallback. Mock only the three protocol methods exercised here.
+  outboundService: async request => {
+    const url = new URL(request.url);
+    const verb = url.pathname.split('/').at(-1);
+    if (url.origin !== 'https://api.telegram.org' || request.method !== 'POST' ||
+        !['sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup'].includes(verb)) {
+      unexpected++;
+      return new Response('Blocked', { status:403 });
+    }
+    const body = await request.json();
+    calls.push({verb,body});
+    const result = verb === 'sendMessage' ?
+      {message_id:100 + calls.length, chat:{id:body.chat_id,type:'private'}} : true;
+    return Response.json({ok:true,result});
+  }
+});
+let runtime = launch();
+const fetchLocal = (path, options) => runtime.dispatchFetch('http://offline.invalid' + path, options);
+const sqlFiles = ['release/ASTRA_2_5_CLEAN_SCHEMA.sql','release/ASTRA_3_UPGRADE_0032.sql','migrations/0033_astra3.sql'];
+const reference = new DatabaseSync(':memory:');
+const counts = [];
+// Miniflare creates this internal storage row after the first write. Only
+// accept this exact system schema, never a wildcard or a name-only exemption.
+const metadata = "NOT (name='_cf_METADATA' AND type='table' AND sql='CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )')";
+async function install(DB) {
+  // Use SQLite's own parser to split scripts, including trigger bodies. Dispatch
+  // the original statements to Miniflare D1 without bypassing D1 restrictions.
+  for (const path of sqlFiles) {
+    let text = readFileSync(file(path), 'utf8').trim();
+    let pending = [], total = 0;
+    while (text.length) {
+      const statement = reference.prepare(text);
+      const source = statement.sourceSQL;
+      if (!source) throw Error('Empty statement');
+      statement.all();
+      text = text.slice(source.length).trimStart();
+      pending.push(DB.prepare(source));
+      if (pending.length === (path === sqlFiles[0] ? 12 : 1) || !text) {
+        await DB.batch(pending);
+        total += pending.length;
+        pending = [];
+      }
+    }
+    counts.push(total);
+    console.log('Local D1 installed', path, total);
+    const query = "SELECT name,trim(sql) AS sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name<>'_cf_KV' AND " + metadata + " ORDER BY name";
+    const want = reference.prepare(query).all();
+    const actual = (await DB.prepare(query).all()).results;
+    const changed = actual.filter(a => !want.some(w => w.name === a.name && w.sql === a.sql));
+    if (changed.length || actual.length !== want.length) {
+      console.log('D1 schema mismatch', want.length, actual.length, changed.length,
+        changed.slice(0,3).map(x => [x.name,x.sql.slice(0,180),want.find(w=>w.name===x.name)?.sql.slice(0,180)]));
+      throw Error('D1 DDL mismatch');
+    }
+    // A single long migration session can hit workerd 1.20251011's Windows
+    // statement-cache KJ assertion. Reopen the same local D1 between stages,
+    // checking the complete DDL after each stage, like separate CLI invocations.
+    await runtime.dispose();
+    runtime = launch();
+    DB = await runtime.getD1Database('DB');
+    if (path !== sqlFiles[0]) {
+      const audit = path === sqlFiles[1] ? 'release/ASTRA_3_PRECHECK_0032.sql' : 'scripts/check_integrity_astra3.sql';
+      const statements = splitSQL30(readFileSync(file(audit),'utf8'));
+      for (const sql of statements) {
+        const result = await DB.prepare(sql).first();
+        assert.equal(result?.violations, 0, result?.check_name);
+      }
+      console.log('Local D1 verified', audit, statements.length);
+    }
+  }
+  return DB;
+}
+const id = 12;
+const from = {id,is_bot:false};
+const chat = {id,type:'private'};
+let seq = 5000;
+async function hook(value) {
+  const start = calls.length;
+  const update_id = ++seq;
+  const message = {from,chat,message_id:seq,date:Math.floor(Date.now()/1000)};
+  const update = value.startsWith('/') ? {message:{...message,text:value}} :
+    {callback_query:{id:String(seq),from,message,data:value}};
+  const r = await fetchLocal('/telegram-webhook', {method:'POST',
+    headers:{'X-Telegram-Bot-Api-Secret-Token':bindings.ASTRA_WEBHOOK_SECRET},
+    body:JSON.stringify({update_id,...update})});
+  assert.equal(r.status,200);
+  return calls.slice(start).filter(c => c.verb==='sendMessage').at(-1)?.body;
+}
+
+try {
+  await runtime.ready;
+  const raw = await fetchLocal('/telegram-webhook',{method:'POST',body:'{}'});
+  assert.ok([401,403].includes(raw.status));
+  assert.equal(calls.length,0);
+  console.log('Local module and HTTP guard OK');
+  const DB = await install(await runtime.getD1Database('DB'));
+  const env = {DB,...bindings};
+  await configureFence26(env);
+  await approveFenceNotice26(env,'bonus-fence-30d-v1',bindings.ASTRA_BONUS_FENCE_NOTICE_ACK);
+  for (const s of ['UPDATE astra_tarot25_runtime29 SET enabled=1',
+    'UPDATE astra_tarot30_policy SET write_enabled=1','UPDATE astra_tarot31_policy SET enabled=1']) {
+    await DB.prepare(s).run();
+  }
+  const h = await fetchLocal('/health');
+  const status = await h.json();
+  console.log('Local health', h.status, status.blockers);
+  assert.equal(h.status,200);
+  assert.equal(status.full_schema_ready,true);
+  assert.equal(status.stars_shop_enabled,false);
+  assert.equal(status.broadcast_delivery_allowed,false);
+  await hook('/start');
+  await hook('sign:aries');
+  assert.match((await hook('shell:v:moon')).text,/Europe\/Moscow.*[\s\S]*освещено/);
+  assert.match((await hook('/zone Asia/Irkutsk')).text,/Сохранено/);
+  assert.match((await hook('shell:v:moon')).text,/Asia\/Irkutsk/);
+  assert.match((await hook('shell:v:begin:natal:0')).text,/\/birth/);
+  const offer = await hook('/birth 2000-01-01 15:00 55.7558 37.6173 Europe/Moscow');
+  const key = offer.reply_markup.inline_keyboard.flat().find(b => b.text.includes('Подтвердить за 55'));
+  assert.ok(key);
+  assert.match((await hook(key.callback_data)).text,/Не хватает пыли/);
+  assert.equal((await DB.prepare('SELECT count(*) AS n FROM astra3_results').first()).n,0);
+  // Synthetic local fixture only. Exercise the actual SQL debit and a repeated
+  // confirmation without Telegram payments, admin authority or external calls.
+  await DB.batch([
+    DB.prepare('UPDATE astra_users SET balance=balance+100 WHERE telegram_id=12'),
+    DB.prepare("INSERT INTO astra_wallet_ledger(idempotency_key,telegram_id,delta,reason) VALUES('smoke3:seed',12,100,'test')")
+  ]);
+  const wallet = () => DB.prepare('SELECT balance FROM astra_users WHERE telegram_id=12').first('balance');
+  const before = await wallet();
+  const chart = await hook(key.callback_data);
+  assert.match(chart.text,/Whole Sign/);
+  assert.equal((await hook(key.callback_data)).text,chart.text);
+  assert.equal(await wallet(),before - 55);
+  assert.equal(await DB.prepare("SELECT count(*) AS n FROM astra_wallet_ledger WHERE reason='v3:natal' AND delta=-55").first('n'),1);
+  assert.equal(unexpected,0);
+  console.log('PASS · local workerd + D1 · simulated Telegram only', {counts, mockCalls:calls.length});
+} finally {
+  reference.close();
+  await runtime.dispose();
+  rmSync(scratch, {recursive:true, force:true, maxRetries:3});
+}
