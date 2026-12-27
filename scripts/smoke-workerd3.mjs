@@ -21,6 +21,7 @@ const bindings = {
   ASTRA_FORECAST_START_DAY:'2026-01-01', ASTRA_FORECAST_COMPACT_START_DAY:'2026-01-01',
   ASTRA_TAROT25_ENABLED:'true', ASTRA_TAROT25_STORAGE_TEST_MODE:'true',
   ASTRA_TAROT25_INDEPENDENT_TEST_MODE:'true', ASTRA_TAROT_ART_ENABLED:'false',
+  ASTRA_DECK3_ENABLED:'true', ASTRA_ART3_ENABLED:'true',
   ASTRA_NATAL_APPROVED:'SKY1_VALIDATED'
 };
 
@@ -31,14 +32,27 @@ const scratch = mkdtempSync(file('.smoke3-'));
 const launch = () => new Miniflare({
   host:'127.0.0.1', port:0, modules:true, scriptPath:file('release/ASTRA_3_WORKER.js'),
   compatibilityDate:'2025-10-11', bindings, d1Databases:['DB'], d1Persist:scratch,
-  // No network fallback. Mock only the three protocol methods exercised here.
+  // No network fallback. Only the synthetic bot and test methods are accepted.
   outboundService: async request => {
     const url = new URL(request.url);
     const verb = url.pathname.split('/').at(-1);
     if (url.origin !== 'https://api.telegram.org' || request.method !== 'POST' ||
-        !['sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup'].includes(verb)) {
+        !url.pathname.startsWith('/bot' + bindings.ASTRA_BOT_TOKEN + '/') ||
+        !['sendMessage', 'answerCallbackQuery', 'editMessageReplyMarkup','sendMediaGroup','sendPhoto'].includes(verb)) {
       unexpected++;
       return new Response('Blocked', { status:403 });
+    }
+    if (verb === 'sendMediaGroup' || verb === 'sendPhoto') {
+      const form = await request.formData();
+      const media = verb === 'sendMediaGroup' ? JSON.parse(form.get('media')) : [{media:'attach://photo'}];
+      const files = media.map(item => form.get(item.media.slice('attach://'.length)));
+      const valid = form.get('chat_id') === String(id) && media.length > 0 &&
+        files.every(f => f?.type === 'image/jpeg' && f.size > 0);
+      if (!valid) unexpected++;
+      calls.push({verb,body:{media,valid}});
+      const replies = media.map((_,i) => ({message_id:5000+calls.length*10+i,chat,
+        photo:[{file_id:'SYNTHETIC_PHOTO'}]}));
+      return Response.json({ok:true,result:verb === 'sendMediaGroup' ? replies : replies[0]});
     }
     const body = await request.json();
     calls.push({verb,body});
@@ -107,10 +121,10 @@ const id = 12;
 const from = {id,is_bot:false};
 const chat = {id,type:'private'};
 let seq = 5000;
-async function hook(value) {
+async function hook(value, messageId) {
   const start = calls.length;
   const update_id = ++seq;
-  const message = {from,chat,message_id:seq,date:Math.floor(Date.now()/1000)};
+  const message = {from,chat,message_id:messageId ?? seq,date:Math.floor(Date.now()/1000)};
   const update = value.startsWith('/') ? {message:{...message,text:value}} :
     {callback_query:{id:String(seq),from,message,data:value}};
   const r = await fetchLocal('/telegram-webhook', {method:'POST',
@@ -119,6 +133,16 @@ async function hook(value) {
   assert.equal(r.status,200);
   return calls.slice(start).filter(c => c.verb==='sendMessage').at(-1)?.body;
 }
+
+function signedButton(label) {
+  const screen = calls.filter(c => c.verb === 'editMessageReplyMarkup').at(-1)?.body;
+  const button = screen?.reply_markup?.inline_keyboard.flat().find(b => b.text.includes(label));
+  assert.ok(button, 'Missing signed Tarot button ' + label);
+  assert.ok(Buffer.byteLength(button.callback_data) <= 64);
+  return [button.callback_data, screen.message_id];
+}
+const choose = label => hook(...signedButton(label));
+const albums = () => calls.filter(c => c.verb === 'sendMediaGroup').map(c => c.body.media);
 
 try {
   await runtime.ready;
@@ -143,7 +167,16 @@ try {
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
   await hook('sign:aries');
+  const registration = await DB.prepare('SELECT zodiac,balance FROM astra_users WHERE telegram_id=12').first();
+  assert.equal(registration.zodiac,'aries');
+  await hook('/start');
+  assert.equal(await DB.prepare('SELECT balance FROM astra_users WHERE telegram_id=12').first('balance'),registration.balance);
+  // This exercises the older signed-screen transport in workerd itself.
+  // Node fetch accepts redirect:'error' here but this edge runtime rejects it.
+  assert.match((await hook('shell:tarot')).text,/Карта дня/);
+  assert.ok(signedButton('Новый вопрос'));
   assert.match((await hook('shell:v:moon')).text,/Europe\/Moscow.*[\s\S]*освещено/);
+  assert.ok(calls.some(c => c.verb === 'sendPhoto' && c.body.valid), 'Missing lunar illustration');
   assert.match((await hook('/zone Asia/Irkutsk')).text,/Сохранено/);
   assert.match((await hook('shell:v:moon')).text,/Asia\/Irkutsk/);
   assert.match((await hook('shell:v:begin:natal:0')).text,/\/birth/);
@@ -165,6 +198,31 @@ try {
   assert.equal((await hook(key.callback_data)).text,chart.text);
   assert.equal(await wallet(),before - 55);
   assert.equal(await DB.prepare("SELECT count(*) AS n FROM astra_wallet_ledger WHERE reason='v3:natal' AND delta=-55").first('n'),1);
+  const beforeTarot = await wallet();
+  await hook('shell:tarot');
+  await choose('Новый вопрос');
+  await choose('Общий вопрос');
+  await choose('Три карты');
+  const confirm = signedButton('Подтвердить');
+  assert.equal(await wallet(),beforeTarot);
+  await hook(...confirm);
+  const saved = await DB.prepare('SELECT result,price FROM astra_tarot25_purchases29 WHERE telegram_id=12').first();
+  assert.equal(saved?.price,5);
+  assert.equal(await wallet(),beforeTarot-saved.price);
+  assert.equal(albums().length,1);
+  assert.equal(albums()[0].length,3);
+  await hook(...confirm);
+  assert.equal(albums().length,1,'repeated confirmation must not replay media');
+  await hook('shell:tarot');
+  await choose('История');
+  const mark = calls.length;
+  await choose('Читать');
+  assert.ok(calls.slice(mark).some(c => c.body.text?.includes(saved.result.slice(0,80))));
+  assert.deepEqual(albums()[1],albums()[0]);
+  assert.equal(await wallet(),beforeTarot-saved.price);
+  assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_tarot25_purchases29 WHERE telegram_id=12').first('n'),1);
+  assert.equal(await DB.prepare('SELECT sum(delta) AS n FROM astra_wallet_ledger WHERE telegram_id=12').first('n'),await wallet());
+  console.log('Local signed Tarot, media, duplicate confirmation and free history OK');
   assert.equal(unexpected,0);
   console.log('PASS · local workerd + D1 · simulated Telegram only', {counts, mockCalls:calls.length});
 } finally {

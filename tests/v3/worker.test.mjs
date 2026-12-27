@@ -197,7 +197,7 @@ test('3.0 · public card album follows purchased text, failure and free history 
     assert.equal(c.wallet(),77);
     assert.equal(albums.length,1);
     const {url,form,redirect}=albums[0];
-    assert.equal(redirect,'error');
+    assert.equal(redirect,'manual');
     assert.equal(url,'https://api.telegram.org/bot901:OFFLINE_NOT_REAL/test/sendMediaGroup');
     assert.equal(form.get('chat_id'),'12');
     assert.equal(form.get('protect_content'),'true');

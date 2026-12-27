@@ -65,7 +65,7 @@ export async function build3(){
   }
   return privateTarotArt.sendPurchasedArt({`);
   once("{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal}",
-    "(body instanceof FormData && ['sendMediaGroup','sendPhoto'].includes(method))?{method:'POST',body,signal:controller.signal,redirect:'error'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,redirect:'error'}");
+    "(body instanceof FormData && ['sendMediaGroup','sendPhoto'].includes(method))?{method:'POST',body,signal:controller.signal,redirect:'manual'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,redirect:'manual'}");
   once('Телефон, дату рождения и фотографии мы не запрашиваем.',"'+Astra3.privacy+'");
   once('Ниже — полный бесплатный прогноз. Остальные разделы — в меню.','Ниже — полный бесплатный прогноз. По умолчанию дата московская. Выбрать свой часовой пояс можно в Досье.');
   once('const astraWorker = {',added.outputFiles[0].text+'\n'+read('src/v3/host.js')+'\nconst astraWorker = {');
@@ -103,6 +103,11 @@ export async function build3(){
   once('await dispatch(astra251.authenticated(env),update);',"await dispatch(await Astra3.withDay(astra251.authenticated(env),update),update);");
   once('await broadcast(env);\n  },','await Astra3.cleanup3(env);await broadcast(env);\n  },');
   once("return astraWorker.scheduled(event,task01Env(scoped));","return astraWorker.scheduled(event,astra251.scope(t25Scope(task01Env(scoped))));");
+  // workerd supports manual redirect handling. Do not forward bot traffic to another origin.
+  for(const ms of ['10000','timeout','3500','2500']){
+    const signal='signal:AbortSignal.timeout('+ms+')';
+    once(signal,"redirect:'manual',"+signal);
+  }
   // Include a precise declaration of which legacy code is preserved.
   code=ux3(code);
   code='// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;

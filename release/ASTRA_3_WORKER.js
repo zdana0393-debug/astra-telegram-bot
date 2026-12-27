@@ -258,7 +258,7 @@ const tarotKeyboard = {inline_keyboard:[
 async function tg(env, method, args) {
   const response = await fetch(`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${POLICY_TRUE(env.ASTRA_TELEGRAM_TEST_MODE)?'test/':''}${method}`, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(args),
-    signal:AbortSignal.timeout(10000),
+    redirect:'manual',signal:AbortSignal.timeout(10000),
   });
   const data = await response.json();
   if (!response.ok || !data.ok) {
@@ -13576,7 +13576,7 @@ async function starsApi(env,method,args,timeout=4000){
   if(!env.ASTRA_BOT_TOKEN)throw Error('Token missing');
   const endpoint=`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${paymentScope(env)==='test'?'test/':''}${method}`;
   let response;
-  try{response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args),signal:AbortSignal.timeout(timeout)});}catch{throw Error('Telegram outcome unknown');}
+  try{response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args),redirect:'manual',signal:AbortSignal.timeout(timeout)});}catch{throw Error('Telegram outcome unknown');}
   let body;try{body=await response.json();}catch{throw Error('Telegram outcome unknown');}
   if(!response.ok||body?.ok!==true){const e=Error('Telegram rejected request');e.telegramCode=body?.error_code||response.status;e.retryAfter=body?.parameters?.retry_after;throw e;}
   return body.result;
@@ -18488,7 +18488,7 @@ function budget03(env,stats){
 }
 async function pre05_broadcastSend03(env,id,text,rows){
  const test=env.ASTRA_TELEGRAM_TEST_MODE===true||env.ASTRA_TELEGRAM_TEST_MODE==='true';let response,body;
- try{response=await fetch(`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${test?'test/':''}sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:id,text,...(rows.length?{reply_markup:{inline_keyboard:rows}}:{})}),signal:AbortSignal.timeout(3500)});body=await response.json();}catch{throw Error('Broadcast outcome unknown');}
+ try{response=await fetch(`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${test?'test/':''}sendMessage`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:id,text,...(rows.length?{reply_markup:{inline_keyboard:rows}}:{})}),redirect:'manual',signal:AbortSignal.timeout(3500)});body=await response.json();}catch{throw Error('Broadcast outcome unknown');}
  if(response.ok&&body?.ok===true&&body.result!=null)return body.result;
  if(body?.ok===false&&Number.isInteger(body.error_code)){const e=Error('Broadcast rejected');e.telegramCode=body.error_code;e.retryAfter=body.parameters?.retry_after;throw e;}
  throw Error('Broadcast outcome unknown');
@@ -24160,7 +24160,7 @@ async function telegram25(env,method,body,signal,material=false){
  const abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});
  try{
   if(signal?.aborted)controller.abort();
-  const res=await fetch(`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${env.ASTRA_TELEGRAM_TEST_MODE===true||env.ASTRA_TELEGRAM_TEST_MODE==='true'?'test/':''}${method}`,(body instanceof FormData && ['sendMediaGroup','sendPhoto'].includes(method))?{method:'POST',body,signal:controller.signal,redirect:'error'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,redirect:'error'});
+  const res=await fetch(`https://api.telegram.org/bot${env.ASTRA_BOT_TOKEN}/${env.ASTRA_TELEGRAM_TEST_MODE===true||env.ASTRA_TELEGRAM_TEST_MODE==='true'?'test/':''}${method}`,(body instanceof FormData && ['sendMediaGroup','sendPhoto'].includes(method))?{method:'POST',body,signal:controller.signal,redirect:'manual'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal,redirect:'manual'});
   const data=await res.json();if(!res.ok||data.ok!==true){const e=new Error('TELEGRAM_UNCONFIRMED');e.telegramCode=Number(data.error_code)||res.status;e.retryAfter=data.parameters?.retry_after;throw e;}
   if(method==='sendMessage'&&(!Number.isSafeInteger(data.result?.message_id)||data.result.message_id<=0))throw Error('TELEGRAM_UNCONFIRMED');
   return data.result;
@@ -24756,7 +24756,7 @@ const yes=x=>x===true||x==='true';
 function personal(m){return m?.chat?.type==='private'&&Number.isSafeInteger(m.from?.id)&&m.from.id>0&&m.chat.id===m.from.id&&m.from.is_bot===false&&!m.sender_chat&&!m.via_bot&&!m.forward_origin&&!m.forward_date&&!m.forward_from&&!m.forward_from_chat&&!m.is_automatic_forward&&Number.isSafeInteger(m.message_id)&&m.message_id>0&&Number.isSafeInteger(m.date);}
 async function api(env,method,body={}){
  try{
-  const r=await fetch('https://api.telegram.org/bot'+env.ASTRA_BOT_TOKEN+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(2500)});
+  const r=await fetch('https://api.telegram.org/bot'+env.ASTRA_BOT_TOKEN+'/'+method,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'manual',signal:AbortSignal.timeout(2500)});
   const j=await r.json();if(!r.ok||j?.ok!==true)throw fail('WEBHOOK_API_UNCONFIRMED');return j.result;
  }catch{throw fail('WEBHOOK_API_UNCONFIRMED');}
 }
@@ -30642,9 +30642,10 @@ ${[
       const test = env.ASTRA_TELEGRAM_TEST_MODE === true || env.ASTRA_TELEGRAM_TEST_MODE === "true";
       const res = await fetch(
         "https://api.telegram.org/bot" + env.ASTRA_BOT_TOKEN + "/" + (test ? "test/" : "") + "sendPhoto",
-        { method: "POST", body: form, signal: AbortSignal.timeout(3800), redirect: "error" }
+        { method: "POST", body: form, signal: AbortSignal.timeout(3800), redirect: "manual" }
       );
       await res.body?.cancel();
+      if (!res.ok) return;
     } catch {
     }
   };

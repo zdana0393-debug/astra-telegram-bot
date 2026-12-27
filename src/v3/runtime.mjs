@@ -39,8 +39,9 @@ const notify=async(env,id,asset,tg)=>{
     form.set('photo',new Blob([Uint8Array.from(atob(plates3[asset]),c=>c.charCodeAt(0))],{type:'image/jpeg'}),'astra.jpg');
     const test=env.ASTRA_TELEGRAM_TEST_MODE===true||env.ASTRA_TELEGRAM_TEST_MODE==='true';
     const res=await fetch('https://api.telegram.org/bot'+env.ASTRA_BOT_TOKEN+'/'+(test?'test/':'')+'sendPhoto',
-      {method:'POST',body:form,signal:AbortSignal.timeout(3800),redirect:'error'});
+      {method:'POST',body:form,signal:AbortSignal.timeout(3800),redirect:'manual'});
     await res.body?.cancel();
+    if(!res.ok)return;
   }catch{/* An optional plate must never retry a purchase or suppress the text. */}
 };
 const noteText=c=>c.label+' выпуск · '+c.index+'% игрового резонанса\n'+c.quote;
