@@ -11,6 +11,8 @@ import {sharing3} from './lib/sharing3.mjs';
 import {publicParent251,build251,apply251,registryLiteral251} from './build-astra251.mjs';
 import {buildWebhook251,applyWebhook251} from './build-astra251-webhook.mjs';
 import {ux3} from './ux3.mjs';
+import {signVault3} from './lib/sign-vault3.mjs';
+import {schema34} from './lib/schema34.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const read=file=>fs.readFileSync(root+file,'utf8');
@@ -39,7 +41,7 @@ export function schema3(){
     return {full,extra};
   }finally{db.close();}
 }
-export async function build3(){
+export async function build3({vault=false}={}){
   const base=await build251(),patch=await buildWebhook251();
   if(base.package_sha256!==JSON.parse(read('release/ASTRA_2_5_1_PATCH.json')).package_sha256 ||
      patch.package_sha256!==JSON.parse(read('release/ASTRA_2_5_1_WEBHOOK_PATCH.json')).package_sha256)
@@ -57,7 +59,11 @@ export async function build3(){
   // Text-only Tarot works without a registry. Private build may inject its verified deck offline.
   once(registryLiteral251(code).text,'null');
   once("const VERSION = 'ASTRA-2.5.1-stars-admin-webhook';","const VERSION = 'ASTRA-3.0.0-rc.1';");
-  once('const expected=require("data/astra251-schema.json");','const expected=require("data/astra251-schema.json").concat('+JSON.stringify(extra)+');');
+  const newer=vault?schema34(full):full;
+  const delta=newer.filter(o=>!full.some(b=>b.name===o.name&&b.sql===o.sql)||extra.some(e=>e.name===o.name));
+  const replaced=delta.filter(o=>!o.name.startsWith('astra3_')).map(o=>o.name);
+  const filter=vault?'.filter(o=>!'+JSON.stringify(replaced)+'.includes(o.name))':'';
+  once('const expected=require("data/astra251-schema.json");','const expected=require("data/astra251-schema.json")'+filter+'.concat('+JSON.stringify(delta)+');');
   once("release_scope:'ASTRA_2_5_1'","release_scope:'ASTRA_3_0_RC1',natal_enabled:env.ASTRA_NATAL_APPROVED==='SKY1_VALIDATED',illustrations_enabled:env.ASTRA_ART3_ENABLED==='true',public_deck_enabled:!artOn(env)&&env.ASTRA_DECK3_ENABLED==='true'");
   once("require(state.art_registry_ready,'ART_BOT_OR_REGISTRY_MISMATCH');require(state.art_enabled,'ART_DISABLED');","if(state.art_enabled)require(state.art_registry_ready,'ART_BOT_OR_REGISTRY_MISMATCH');");
   once("const artOn=env=>env.ASTRA_TAROT_ART_ENABLED===true||env.ASTRA_TAROT_ART_ENABLED==='true';","const artOn=env=>!!privateTarotArtRegistry&&POLICY_TRUE(env.ASTRA_TAROT_ART_ENABLED);");
@@ -123,8 +129,23 @@ export async function build3(){
   }
   // Include a precise declaration of which legacy code is preserved.
   code=httpPrivacy3(sharing3(deliveryReady3(ux3(code))));
-  code='// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;
-  const stats={version:'3.0.0-rc.1',schema_objects:full.length,base:base.package_sha256,
+  if(vault){
+    code=signVault3(code);
+    once("const getForecastUnlock=(env,id,day)=>env.DB.prepare('SELECT * FROM astra_forecast_unlocks WHERE telegram_id=? AND day=?').bind(id,day).first();",
+     "const getForecastUnlock=async(env,id,day)=>Astra3.unlockForecast(env,await env.DB.prepare('SELECT * FROM astra_forecast_unlocks WHERE telegram_id=? AND day=?').bind(id,day).first());");
+    const a=code.indexOf('  await env.DB.prepare(`INSERT INTO astra_forecast_unlocks('),b=code.indexOf('  return getForecastUnlock(env,id,day);',a);
+    if(a<0||b<=a||b-a>1400)throw Error('FORECAST_VAULT_ANCHOR');
+    once(code.slice(a,b),'  await Astra3.buyForecast(env,id,day,sign,daily,edition);\n');
+    const gate="if(!await Astra3.correctKey(env))return Response.json({ready:false,data_vault_ready:false},{status:503});";
+    once("if (request.method==='GET' && u.pathname==='/health') return health(env);","if (request.method==='GET' && u.pathname==='/health'){"+gate+"return health(env);}");
+    once('if(guarded instanceof Response)return guarded;request=guarded;','if(guarded instanceof Response)return guarded;'+gate+'request=guarded;');
+    once("if(update?.pre_checkout_query){",gate+"if(update?.pre_checkout_query){");
+    once("scheduled(event,env){return measureInvocation(","async scheduled(event,env){if(!await Astra3.correctKey(env))throw Error('DATA_VAULT_UNAVAILABLE');return measureInvocation(");
+    once("release_scope:'ASTRA_3_0_RC1',","release_scope:'ASTRA_3_0_RC1',data_vault_ready:true,");
+    once("В досье хранятся часовой пояс, результаты и коллекция.","Знак, часовой пояс, ответы анкет, тексты персональных отчётов и купленных прогнозов зашифрованы в базе. Telegram ID, операции, время и коллекция нужны для работы бота и хранятся отдельно от этих текстов.");
+  }
+  code=vault?'// Astra 3.0 RC1 | encrypted 0034 only | see docs/ASTRA_3_VAULT.md\n'+code:'// Astra 3.0 RC1 | local build | 0032 + 0033 | see docs/ASTRA_3_RELEASE.md\n'+code;
+  const stats={version:'3.0.0-rc.1',schema_objects:newer.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),
     gzip_bytes:gzipSync(code).length};
   if(stats.gzip_bytes>3*1024*1024||code.includes('PUBLIC_TEMPLATE_UPRIGHT'))throw Error('BUDGET_OR_TEMPLATE');
@@ -136,5 +157,8 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
   fs.writeFileSync(root+'release/ASTRA_3_PRECHECK_0032.sql',platform32('scripts/check_integrity_astra251.sql'));
   fs.writeFileSync(root+'release/ASTRA_3_WORKER.js',code);
   fs.writeFileSync(root+'release/ASTRA_3_MANIFEST.json',JSON.stringify(stats,null,2)+'\n');
+  const secured=await build3({vault:true});
+  fs.writeFileSync(root+'release/ASTRA_3_VAULT.js',secured.code);
+  fs.writeFileSync(root+'release/ASTRA_3_VAULT.json',JSON.stringify(secured.stats,null,2)+'\n');
   console.log(stats);
 }

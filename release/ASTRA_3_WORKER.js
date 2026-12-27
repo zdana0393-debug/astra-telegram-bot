@@ -26667,7 +26667,9 @@ var Astra3 = (() => {
   __export(runtime_exports, {
     activeButton: () => activeButton,
     activeMessage: () => activeMessage,
+    buyForecast: () => buyForecast,
     cleanup3: () => cleanup3,
+    correctKey: () => correctKey,
     create3: () => create3,
     digest: () => digest,
     eligibleDay: () => eligibleDay,
@@ -26677,15 +26679,18 @@ var Astra3 = (() => {
     matches: () => matches,
     moscow: () => moscow,
     openInvite3: () => openInvite3,
+    openSign: () => openSign,
     outgoing3: () => outgoing3,
     privacy: () => privacy,
     readJson: () => readJson,
     resultKeyStatus: () => resultKeyStatus,
     resultKeyTag: () => resultKeyTag,
+    sealSign: () => sealSign,
     sendDeck3: () => sendDeck3,
     supportedUpdate: () => supportedUpdate,
     throttled: () => throttled,
     today: () => today,
+    unlockForecast: () => unlockForecast,
     withDay: () => withDay
   });
 
@@ -26777,9 +26782,9 @@ var Astra3 = (() => {
     else if (reason === "reward:v2:thirty") purpose = "thirty";
     return purpose ? { purpose, domain, id, reference } : null;
   }
-  async function syncBonusOwner26(env, owner, context = null) {
+  async function syncBonusOwner26(env, owner, context2 = null) {
     if (!Number.isSafeInteger(owner) || owner <= 0) throw Error("Invalid bonus owner");
-    const ctx = context || await fenceContext26(env);
+    const ctx = context2 || await fenceContext26(env);
     if (!ctx.ok) return false;
     const scoped = env[TASK26_CONTEXT];
     if (scoped?.synced.has(owner)) return true;
@@ -26806,12 +26811,181 @@ var Astra3 = (() => {
     return complete;
   }
 
+  // src/v3/vault.mjs
+  var utf8 = new TextEncoder();
+  var version = "enc1.";
+  var ivSize = 12;
+  var tagSize = 16;
+  async function withKey(env, operation) {
+    let raw;
+    try {
+      const hex = env?.ASTRA_DATA_KEY;
+      if (typeof hex !== "string" || !/^[0-9a-f]{64}$/.test(hex)) throw Error();
+      raw = new Uint8Array(32);
+      for (let i = 0; i < raw.length; i++) raw[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+      return await operation(raw);
+    } catch {
+      throw Error("DATA_VAULT_UNAVAILABLE");
+    } finally {
+      raw?.fill(0);
+    }
+  }
+  function validText(value) {
+    return typeof value === "string" && !/[\ud800-\udfff]/u.test(value);
+  }
+  function algorithm(iv, context2) {
+    if (!validText(context2) || context2.length === 0) throw Error();
+    const additionalData = utf8.encode("astra:field:enc1\0" + context2);
+    return { name: "AES-GCM", iv, additionalData, tagLength: tagSize * 8 };
+  }
+  function base64url(bytes2) {
+    let binary = "";
+    for (let i = 0; i < bytes2.length; i += 8192) {
+      binary += String.fromCharCode(...bytes2.subarray(i, i + 8192));
+    }
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function unpack(value) {
+    if (typeof value !== "string" || !value.startsWith(version)) throw Error();
+    const text = value.slice(version.length);
+    if (!/^[A-Za-z0-9_-]+$/.test(text) || text.length % 4 === 1) throw Error();
+    const padded2 = text.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - text.length % 4) % 4);
+    const bytes2 = Uint8Array.from(atob(padded2), (char) => char.charCodeAt(0));
+    if (bytes2.length < ivSize + tagSize || base64url(bytes2) !== text) throw Error();
+    return bytes2;
+  }
+  async function sealField(env, context2, value) {
+    return withKey(env, async (raw) => {
+      if (!validText(value)) throw Error();
+      const iv = crypto.getRandomValues(new Uint8Array(ivSize));
+      const params = algorithm(iv, context2);
+      const key2 = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt"]);
+      const plain = utf8.encode(value);
+      try {
+        const ciphertext = await crypto.subtle.encrypt(params, key2, plain);
+        const bytes2 = new Uint8Array(ivSize + ciphertext.byteLength);
+        bytes2.set(iv);
+        bytes2.set(new Uint8Array(ciphertext), ivSize);
+        return version + base64url(bytes2);
+      } finally {
+        plain.fill(0);
+      }
+    });
+  }
+  async function openField(env, context2, value) {
+    return withKey(env, async (raw) => {
+      const bytes2 = unpack(value);
+      const params = algorithm(bytes2.subarray(0, ivSize), context2);
+      const key2 = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+      const plain = new Uint8Array(await crypto.subtle.decrypt(params, key2, bytes2.subarray(ivSize)));
+      try {
+        return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(plain);
+      } finally {
+        plain.fill(0);
+      }
+    });
+  }
+  async function dataPin(env) {
+    return withKey(env, async (raw) => {
+      const prefix = utf8.encode("astra:data-key-pin:v1\0");
+      const material = new Uint8Array(prefix.length + raw.length);
+      material.set(prefix);
+      material.set(raw, prefix.length);
+      try {
+        const digest2 = await crypto.subtle.digest("SHA-256", material);
+        return Array.from(new Uint8Array(digest2), (b) => b.toString(16).padStart(2, "0")).join("");
+      } finally {
+        material.fill(0);
+      }
+    });
+  }
+
+  // src/v3/payload.mjs
+  var unavailable = () => {
+    throw Error("DATA_VAULT_UNAVAILABLE");
+  };
+  var keyPresent = (env) => env.ASTRA_DATA_KEY !== void 0;
+  var token = (name) => typeof name === "string" && name.length > 0 && name.length <= 128;
+  function context(field, row) {
+    const { telegram_id: id, generation, kind } = row;
+    if (!Number.isSafeInteger(id) || id <= 0) unavailable();
+    const parts = ["astra3", field, id];
+    if (field === "sign") return JSON.stringify(parts);
+    if (!token(generation)) unavailable();
+    parts.push(generation);
+    if (field === "zone") return JSON.stringify(parts);
+    if (!["portrait", "pair", "natal"].includes(kind)) unavailable();
+    parts.push(kind);
+    if (field === "data") {
+      if (typeof row.id !== "string" || !/^[a-f0-9]{24}$/.test(row.id) || !Number.isInteger(row.version) || row.version < 0 || row.version > 64) unavailable();
+      parts.push(row.id, row.version);
+    } else {
+      if (![0, 1, false, true].includes(row.extended) || typeof row.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(row.fingerprint)) unavailable();
+      parts.push(Number(row.extended), row.fingerprint);
+    }
+    return JSON.stringify(parts);
+  }
+  async function seal(env, field, row, text) {
+    if (!keyPresent(env)) return text;
+    return sealField(env, context(field, row), text);
+  }
+  async function open(env, field, row, value) {
+    if (!keyPresent(env)) {
+      if (typeof value === "string" && value.startsWith("enc1.")) unavailable();
+      return value;
+    }
+    return openField(env, context(field, row), value);
+  }
+  async function sealData(env, row, jsonText) {
+    if (row.sealed) return jsonText === "{}" ? jsonText : unavailable();
+    if (!keyPresent(env)) return jsonText;
+    return JSON.stringify(await seal(env, "data", row, jsonText));
+  }
+  async function openData(env, row, dbText) {
+    if (row.sealed) return dbText === "{}" ? dbText : unavailable();
+    if (!keyPresent(env)) {
+      if (typeof dbText === "string" && dbText.startsWith('"enc1.')) unavailable();
+      return dbText;
+    }
+    let value;
+    try {
+      value = JSON.parse(dbText);
+    } catch {
+      unavailable();
+    }
+    if (typeof value !== "string" || JSON.stringify(value) !== dbText) unavailable();
+    return open(env, "data", row, value);
+  }
+  var sealSnapshot = async (env, row, text) => text === null ? null : seal(env, "snapshot", row, text);
+  var openSnapshot = async (env, row, text) => text === null ? null : open(env, "snapshot", row, text);
+  var signs = new Set("aries taurus gemini cancer leo virgo libra scorpio sagittarius capricorn aquarius pisces".split(" "));
+  function padded(field, value) {
+    if (typeof value !== "string") unavailable();
+    if (field === "sign") {
+      if (!signs.has(value)) unavailable();
+      return value.padEnd(16, " ");
+    }
+    if (value.length < 3 || value.length > 64 || !/^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){0,2}$/.test(value)) unavailable();
+    return value.padEnd(64, " ");
+  }
+  async function openPadded(env, field, row, value) {
+    const text = await open(env, field, row, value);
+    if (!keyPresent(env)) return text;
+    const plain = text.trimEnd();
+    if (text !== padded(field, plain)) unavailable();
+    return plain;
+  }
+  var sealZone = async (env, row, zone) => seal(env, "zone", row, keyPresent(env) ? padded("zone", zone) : zone);
+  var openZone = async (env, row, value) => openPadded(env, "zone", row, value);
+  var sealSign = async (env, row, sign) => sign === null ? null : seal(env, "sign", row, keyPresent(env) ? padded("sign", sign) : sign);
+  var openSign = async (env, row, value) => value === null ? null : openPadded(env, "sign", row, value);
+
   // src/v3/guard.mjs
   var enc = new TextEncoder();
   var isId = (n) => Number.isSafeInteger(n) && n > 0 && n < 2 ** 52;
   var record = (o) => o !== null && typeof o === "object" && !Array.isArray(o) && (Object.getPrototypeOf(o) === Object.prototype || Object.getPrototypeOf(o) === null);
-  var token = (s, n) => typeof s === "string" && s.length > 0 && s.length <= n && !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(s);
-  var bytes = (s, n) => token(s, n) && enc.encode(s).length <= n;
+  var token2 = (s, n) => typeof s === "string" && s.length > 0 && s.length <= n && !/[\x00-\x1f\x7f-\x9f\ud800-\udfff]/u.test(s);
+  var bytes = (s, n) => token2(s, n) && enc.encode(s).length <= n;
   var human = (from) => record(from) && isId(from.id) && from.is_bot === false;
   var ownBot = (from, botId) => record(from) && from.is_bot === true && isId(from.id) && from.id === botId;
   var personal = (chat, from) => human(from) && chat.id === from.id;
@@ -26832,16 +27006,16 @@ var Astra3 = (() => {
   ];
   var clean = (m) => record(m) && isId(m.message_id) && record(m.chat) && m.chat.type === "private" && isId(m.chat.id) && !indirect.some((key2) => Object.hasOwn(m, key2));
   var invoice = (p) => record(p) && typeof p.currency === "string" && /^[A-Z]{3}$/.test(p.currency) && Number.isSafeInteger(p.total_amount) && p.total_amount > 0 && bytes(p.invoice_payload, 128);
-  var receipt = (p) => invoice(p) && p.currency === "XTR" && token(p.telegram_payment_charge_id, 512);
+  var receipt = (p) => invoice(p) && p.currency === "XTR" && token2(p.telegram_payment_charge_id, 512);
   function supportedUpdate(u, botId) {
     if (!record(u) || !Object.hasOwn(u, "update_id") || Object.keys(u).length !== 2 || !Number.isSafeInteger(u.update_id) || u.update_id < 0) return false;
     if (Object.hasOwn(u, "pre_checkout_query")) {
       const p = u.pre_checkout_query;
-      return invoice(p) && human(p.from) && token(p.id, 256);
+      return invoice(p) && human(p.from) && token2(p.id, 256);
     }
     if (Object.hasOwn(u, "callback_query")) {
       const q = u.callback_query;
-      if (!record(q) || !token(q.id, 256) || !bytes(q.data, 64) || Object.hasOwn(q, "inline_message_id") || Object.hasOwn(q, "game_short_name")) return false;
+      if (!record(q) || !token2(q.id, 256) || !bytes(q.data, 64) || Object.hasOwn(q, "inline_message_id") || Object.hasOwn(q, "game_short_name")) return false;
       const m2 = q.message;
       if (!clean(m2) || !personal(m2.chat, q.from)) return false;
       if (Object.hasOwn(m2, "from")) return ownBot(m2.from, botId) && isId(m2.date);
@@ -26947,7 +27121,7 @@ var Astra3 = (() => {
     const id = u.message?.from?.id ?? u.callback_query?.from?.id;
     if (!id || u.message?.successful_payment || u.message?.refunded_payment) return env;
     const profile2 = await env.DB.prepare("SELECT p.generation,z.zone,z.changed_at FROM astra_user_policy p LEFT JOIN astra3_zones z ON z.telegram_id=p.telegram_id AND z.generation=p.generation WHERE p.telegram_id=?").bind(id).first();
-    const zone = profile2?.zone || moscow, now2 = Date.now();
+    const zone = profile2?.zone == null ? moscow : await openZone(env, { ...profile2, telegram_id: id }, profile2.zone), now2 = Date.now();
     return { ...env, v3Clock: { id, zone, day: localDay(zone, now2), generation: profile2?.generation, changed: profile2?.changed_at, updateId: u.update_id } };
   }
   var today = (env) => env.v3Clock?.day || localDay();
@@ -27002,7 +27176,7 @@ var Astra3 = (() => {
   var draftFields = "id,kind,version,expires_at,data,sealed,extended,saved,price,correction_of";
   var summaryFields = `id,kind,extended,price,saved,created_at,expires_at,correction_of,
  EXISTS(SELECT 1 FROM astra3_results correction WHERE correction.correction_of=astra3_results.id) AS corrected`;
-  var resultFields = summaryFields + ",snapshot,coalesce(replay_id,id) AS save_token";
+  var resultFields = summaryFields + ",snapshot,fingerprint,coalesce(replay_id,id) AS save_token";
   var visible = `snapshot IS NOT NULL AND (saved=1 OR expires_at>unixepoch())
  AND EXISTS(SELECT 1 FROM astra_user_policy p WHERE p.telegram_id=astra3_results.telegram_id
   AND p.generation=astra3_results.generation)`;
@@ -27016,13 +27190,13 @@ var Astra3 = (() => {
     if (!text || new TextEncoder().encode(text).length > 2048) throw Error("ASTRA3_INPUT");
     return text;
   }
-  function draftView(row) {
+  async function draftView(env, owner, row) {
     if (!row) return null;
     return {
       id: row.id,
       kind: row.kind,
       version: row.version,
-      data: JSON.parse(row.data),
+      data: JSON.parse(await openData(env, { ...row, ...owner }, row.data)),
       expires_at: row.expires_at,
       sealed: !!row.sealed,
       extended: !!row.extended,
@@ -27031,14 +27205,14 @@ var Astra3 = (() => {
       correctionOf: row.correction_of
     };
   }
-  function resultView(row) {
+  async function resultView(env, owner, row) {
     if (!row) return null;
     return {
       id: row.id,
       kind: row.kind,
       extended: !!row.extended,
       price: row.price,
-      ...row.snapshot === void 0 ? {} : { text: row.snapshot },
+      ...row.snapshot === void 0 ? {} : { text: await openSnapshot(env, { ...row, ...owner }, row.snapshot) },
       ...row.kind === "pair" && !row.saved && row.save_token ? { saveToken: row.save_token } : {},
       saved: !!row.saved,
       created_at: row.created_at,
@@ -27047,11 +27221,12 @@ var Astra3 = (() => {
       corrected: !!row.corrected
     };
   }
-  var confirmSQL = `INSERT INTO astra3_results
+  var liveQuote = "FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?";
+  var confirmSQL = (verified) => `INSERT INTO astra3_results
  (telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,expires_at,correction_of)
  SELECT telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,
         CASE WHEN saved=1 THEN 0 ELSE unixepoch()+86400 END,correction_of
- FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<?
+ ${liveQuote}${verified ? " AND snapshot=? AND kind=? AND extended=? AND fingerprint=? AND price=? AND saved=? AND correction_of IS ?" : ""}
  ON CONFLICT(generation,kind,fingerprint,extended) DO UPDATE SET
   replay_id=excluded.id,replay_version=excluded.version,
   saved=max(astra3_results.saved,excluded.saved),
@@ -27065,15 +27240,19 @@ var Astra3 = (() => {
     const clock = env.v3Clock;
     if (clock?.id !== void 0 && clock.id !== telegramId) return null;
     const sql = (query, ...args) => env.DB.prepare(query).bind(...args);
-    const account = await sql(`SELECT u.telegram_id AS id,p.generation,u.zodiac AS sign,u.balance,
+    const account = await sql(`SELECT u.telegram_id AS id,p.generation,u.zodiac AS storedSign,u.balance,
       (SELECT soft_cap_bytes FROM astra_tarot30_policy WHERE singleton=1) AS capacity,
-      coalesce(z.zone,'Europe/Moscow') AS zone
+      z.zone AS storedZone
     FROM astra_users u JOIN astra_user_policy p USING(telegram_id)
     LEFT JOIN astra3_zones z ON z.telegram_id=u.telegram_id AND z.generation=p.generation
     WHERE u.telegram_id=? AND u.zodiac IS NOT NULL`, telegramId).first();
     if (!account || clock?.id !== void 0 && clock.generation !== account.generation) return null;
-    const { capacity, ...profile2 } = account;
-    const { id, generation, sign } = profile2;
+    const { capacity, storedSign, storedZone, ...profile2 } = account;
+    const { id, generation } = profile2;
+    const owner = { telegram_id: id, generation };
+    profile2.sign = await openSign(env, owner, storedSign);
+    profile2.zone = storedZone === null ? "Europe/Moscow" : await openZone(env, owner, storedZone);
+    let previousZone = storedZone;
     const owned2 = (query, ...args) => sql(query, id, generation, ...args);
     const writeOne = async (statement) => (await statement.all()).results[0] ?? null;
     function currentUpdate() {
@@ -27094,42 +27273,45 @@ var Astra3 = (() => {
     async function begin(kind, data = {}) {
       if (!kinds.has(kind)) throw Error("ASTRA3_KIND");
       if (!await canGrow()) return null;
-      const token2 = newId();
+      const token3 = newId();
+      const encoded = await sealData(env, { ...owner, id: token3, kind, version: 0 }, dataJSON(data));
       const row = await writeOne(owned2(`INSERT INTO astra3_drafts
       (telegram_id,generation,sign,id,kind,data,started_update,version,expires_at)
       VALUES(?,?,?,?,?,?,?,0,unixepoch()+1800)
       ON CONFLICT(telegram_id) DO UPDATE SET sign=excluded.sign,id=excluded.id,kind=excluded.kind,
        data=excluded.data,started_update=excluded.started_update,version=0,expires_at=excluded.expires_at,sealed=0,extended=0,saved=0,
        price=0,fingerprint=NULL,snapshot=NULL,correction_of=NULL,key_tag=NULL
-      RETURNING ` + draftFields, sign, token2, kind, dataJSON(data), currentUpdate()));
-      return draftView(row);
+      RETURNING ` + draftFields, storedSign, token3, kind, encoded, currentUpdate()));
+      return draftView(env, owner, row);
     }
-    async function draft(token2 = null) {
-      if (token2 !== null && !validId(token2)) return null;
-      return draftView(await owned2("SELECT " + draftFields + ` FROM astra3_drafts
+    async function draft(token3 = null) {
+      if (token3 !== null && !validId(token3)) return null;
+      return draftView(env, owner, await owned2("SELECT " + draftFields + ` FROM astra3_drafts
       WHERE telegram_id=? AND generation=? AND sign=? AND (id=? OR ? IS NULL)
-       AND expires_at>unixepoch() AND started_update<?`, sign, token2, token2, currentUpdate()).first());
+       AND expires_at>unixepoch() AND started_update<?`, storedSign, token3, token3, currentUpdate()).first());
     }
     async function edit(current, data) {
-      if (!validId(current?.id) || !validVersion(current.version) || current.sealed) return null;
-      return draftView(await writeOne(sql(
+      if (!validId(current?.id) || !validVersion(current.version) || current.version >= 63 || current.sealed || !kinds.has(current.kind)) return null;
+      const encoded = await sealData(env, { ...owner, id: current.id, kind: current.kind, version: current.version + 1 }, dataJSON(data));
+      return draftView(env, owner, await writeOne(sql(
         `UPDATE astra3_drafts SET data=?,version=version+1
-      WHERE telegram_id=? AND generation=? AND sign=? AND id=? AND version=? AND sealed=0
+      WHERE telegram_id=? AND generation=? AND sign=? AND id=? AND version=? AND kind=? AND sealed=0
        AND expires_at>unixepoch() AND version<63 AND started_update<? RETURNING ` + draftFields,
-        dataJSON(data),
+        encoded,
         id,
         generation,
-        sign,
+        storedSign,
         current.id,
         current.version,
+        current.kind,
         currentUpdate()
       )));
     }
-    async function cancel2(token2) {
-      if (!validId(token2)) return false;
+    async function cancel2(token3) {
+      if (!validId(token3)) return false;
       return (await owned2(
         "DELETE FROM astra3_drafts WHERE telegram_id=? AND generation=? AND id=? AND started_update<?",
-        token2,
+        token3,
         currentUpdate()
       ).run()).meta.changes === 1;
     }
@@ -27152,6 +27334,7 @@ var Astra3 = (() => {
         if (current.kind === "natal") price = 55;
         if (current.kind === "pair") price = extended ? prior.some((r) => r.price === 14) ? 8 : 22 : prior.length ? 0 : 14;
       }
+      const snapshot = await sealSnapshot(env, { ...owner, kind: current.kind, extended, fingerprint }, text);
       const row = await writeOne(sql(
         `UPDATE astra3_drafts SET data='{}',version=version+1,sealed=1,
       price=?,extended=?,saved=?,fingerprint=?,snapshot=?,correction_of=?,key_tag=?
@@ -27162,32 +27345,45 @@ var Astra3 = (() => {
         Number(extended),
         Number(current.kind !== "pair" || save2),
         fingerprint,
-        text,
+        snapshot,
         correctionOf,
         tag,
         id,
         generation,
-        sign,
+        storedSign,
         current.id,
         current.version,
         current.kind,
         tag,
         currentUpdate()
       ));
-      return draftView(row);
+      return draftView(env, owner, row);
     }
-    async function confirm(token2, version) {
-      if (!validId(token2) || !validVersion(version)) return { status: "stale" };
+    async function confirm(token3, version2) {
+      if (!validId(token3) || !validVersion(version2)) return { status: "stale" };
       const replay = async (fallback) => {
         const prior = await owned2("SELECT " + resultFields + ` FROM astra3_results
         WHERE telegram_id=? AND generation=? AND ((id=? AND version=?) OR (replay_id=? AND replay_version=?))
-        AND ` + visible, token2, version, token2, version).first();
-        return prior ? { status: "repeat", result: resultView(prior) } : { status: fallback };
+        AND ` + visible, token3, version2, token3, version2).first();
+        return prior ? { status: "repeat", result: await resultView(env, owner, prior) } : { status: fallback };
       };
       if (!await canGrow()) return replay("storage");
       try {
-        const row = await writeOne(owned2(confirmSQL, token2, version, await resultKeyTag(env), currentUpdate()));
-        if (row) return { status: row.id === token2 ? "ok" : "repeat", result: resultView(row) };
+        const args = [token3, version2, await resultKeyTag(env), currentUpdate(), storedSign];
+        const verify = env.ASTRA_DATA_KEY !== void 0;
+        if (verify) {
+          const q = await owned2("SELECT snapshot,kind,extended,fingerprint,price,saved,correction_of " + liveQuote, ...args).first();
+          if (!q) return replay("stale");
+          try {
+            const plain = await openSnapshot(env, { ...q, ...owner }, q.snapshot);
+            if (!plain?.trim() || plain.length > 4e3 || plain.includes("\0")) return { status: "storage" };
+          } catch {
+            return { status: "storage" };
+          }
+          args.push(q.snapshot, q.kind, q.extended, q.fingerprint, q.price, q.saved, q.correction_of);
+        }
+        const row = await writeOne(owned2(confirmSQL(verify), ...args));
+        if (row) return { status: row.id === token3 ? "ok" : "repeat", result: await resultView(env, owner, row) };
       } catch (error) {
         const msg = String(error?.message || "");
         if (msg.includes("ASTRA3_FUNDS")) return { status: "funds" };
@@ -27206,24 +27402,24 @@ var Astra3 = (() => {
         saved: !!row.saved
       }));
     }
-    async function result(token2, summaryOnly = false) {
-      if (!validId(token2)) return null;
-      return resultView(await owned2("SELECT " + (summaryOnly ? summaryFields : resultFields) + ` FROM astra3_results
-      WHERE telegram_id=? AND generation=? AND id=? AND ` + visible, token2).first());
+    async function result(token3, summaryOnly = false) {
+      if (!validId(token3)) return null;
+      return resultView(env, owner, await owned2("SELECT " + (summaryOnly ? summaryFields : resultFields) + ` FROM astra3_results
+      WHERE telegram_id=? AND generation=? AND id=? AND ` + visible, token3).first());
     }
     async function readable(row) {
       if (!validId(row?.id)) return false;
       return !!await owned2(`SELECT 1 FROM astra3_results WHERE telegram_id=? AND generation=?
       AND id=? AND expires_at=? AND ` + visible, row.id, row.expires_at).first();
     }
-    async function archive(token2) {
-      if (!validId(token2)) return null;
+    async function archive(token3) {
+      if (!validId(token3)) return null;
       const row = await writeOne(owned2(`UPDATE astra3_results SET saved=1,expires_at=0
       WHERE telegram_id=? AND generation=? AND kind='pair' AND coalesce(replay_id,id)=?
-      AND ` + visible + " RETURNING id", token2));
+      AND ` + visible + " RETURNING id", token3));
       return row?.id ?? null;
     }
-    const save = async (token2) => !!await archive(token2);
+    const save = async (token3) => !!await archive(token3);
     async function setZone(zone) {
       if (typeof zone !== "string" || zone.length > 64 || !/^(?:UTC|[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+){1,2})$/.test(zone)) return false;
       try {
@@ -27232,10 +27428,15 @@ var Astra3 = (() => {
         return false;
       }
       if (zone === profile2.zone) return false;
+      const encoded = await sealZone(env, owner, zone);
       const wrote = await owned2(`INSERT INTO astra3_zones(telegram_id,generation,zone) VALUES(?,?,?)
       ON CONFLICT(telegram_id) DO UPDATE SET zone=excluded.zone,changed_at=unixepoch()
-       WHERE astra3_zones.generation=excluded.generation AND astra3_zones.zone<>excluded.zone
-       AND astra3_zones.changed_at+604800<=unixepoch()`, zone).run();
+       WHERE astra3_zones.generation=excluded.generation AND astra3_zones.zone IS ?
+       AND astra3_zones.changed_at+604800<=unixepoch()`, encoded, previousZone).run();
+      if (wrote.meta.changes === 1) {
+        previousZone = encoded;
+        profile2.zone = zone;
+      }
       return wrote.meta.changes === 1;
     }
     async function card(day, value) {
@@ -30049,7 +30250,7 @@ var Astra3 = (() => {
     const [stage, focus] = moonStages[Math.round(phase / 45) % 8];
     return "🌙 " + isoDate + " · 12:00 (" + noon.zone + ")\n" + stage + " · освещено около " + Math.round(100 * lit) + "% диска.\nСимволический фокус дня. " + focus;
   }
-  var signs = [
+  var signs2 = [
     "Овен",
     "Телец",
     "Близнецы",
@@ -30128,7 +30329,7 @@ var Astra3 = (() => {
   function zodiac(angle) {
     const sign = Math.floor(angle / 30);
     const amount = angle % 30;
-    return signs[sign] + " " + (amount >= 29.995 ? "≈30°" : degree(amount));
+    return signs2[sign] + " " + (amount >= 29.995 ? "≈30°" : degree(amount));
   }
   function checkPolarAsc(birth, asc) {
     if (Math.abs(birth.lat) < 65) return false;
@@ -30735,6 +30936,75 @@ ${[
     "advice-special": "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ToXa1uEy1AGianPSrQLo2AA16wadQEqukEObCoqdupXnocx8rybzNvhCE4gVr1CpY0pitXA2QZsH1tB9K+czWNsRz6sn72scFAdl9WB5bRbFa2ONOzTNeuRstUEORZTGODgsgHnXK8u8oSxrYI/vH+Cktr7Cfje+vyFd+f8A88/wUltfYT8b31+Qrvz/APnn+Cktr7CfjHNs6VPLiHqDMgxCXqH/AJtWqe7YHXr3sSJM+lCntfYT8Gfh2dAMG/hUqVe/YFUNe0bM7deUnePchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchXchWHpUPMepKA51440z9RnEbSm8PAGroVhRCI/UOoYrzb3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aq981V75qr3zVXvmqvfNVe+aqJ1DqTEGCOc1oszGXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdeZ15nXmdf/xABJEAACAQICAwoKCQIGAQUBAAABAgMAEQQSITFTBRATIkFRYZOysyAwMlJxgZGS0dIUIzNCYnKhscFAgkNQc4OiwlQVJDREY2X/2gAIAQEACT8A3h/l48CLLCI2eednbQc5RVVV1k2rBu/AonDQSM0MiJYIHA03Wtyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuUevatyj17VuWFJBZnfEMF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"
   });
 
+  // src/v3/forecast-vault.mjs
+  async function correctKey(env) {
+    try {
+      const pin = await dataPin(env);
+      return !!await env.DB.prepare("SELECT 1 AS ok FROM astra3_vault WHERE singleton=1 AND pin=?").bind(pin).first();
+    } catch {
+      return false;
+    }
+  }
+  function address(row, field) {
+    if (!Number.isSafeInteger(row.telegram_id) || row.telegram_id <= 0 || !/^\d{4}-\d\d-\d\d$/.test(row.day)) throw Error("VAULT_FORECAST");
+    return JSON.stringify(["astra3", "forecast", row.telegram_id, row.day, field]);
+  }
+  function visible2(tags) {
+    const v = JSON.parse(tags).astra3;
+    return v?.version === 1 ? { astra3: { version: 1, card: v.card } } : {};
+  }
+  async function protectForecast(env, row, storedSign) {
+    const sign = storedSign ?? await sealSign(env, row, row.sign);
+    const result_text = await sealField(env, address(row, "body"), row.result_text);
+    const vault = await sealField(env, address(row, "sources"), row.source_tags);
+    return { sign, result_text, source_tags: JSON.stringify({ vault, ...visible2(row.source_tags) }) };
+  }
+  async function unlockForecast(env, row) {
+    if (!row) return row;
+    const { vault, ...rest } = JSON.parse(row.source_tags);
+    const source_tags = await openField(env, address(row, "sources"), vault);
+    if (JSON.stringify(visible2(source_tags)) !== JSON.stringify(rest)) throw Error("VAULT_FORECAST");
+    const result_text = await openField(env, address(row, "body"), row.result_text);
+    return { ...row, sign: await openSign(env, row, row.sign), result_text, source_tags };
+  }
+  async function buyForecast(env, id, day, sign, daily, edition) {
+    const current = await env.DB.prepare(`SELECT p.telegram_id,p.generation,u.zodiac,z.zone
+ FROM astra_user_policy p JOIN astra_users u USING(telegram_id) LEFT JOIN astra3_zones z USING(telegram_id)
+ WHERE p.telegram_id=? AND p.generation=?`).bind(id, env.v3Clock.generation).first();
+    if (!current || daily.sign !== sign || await openSign(env, current, current.zodiac) !== sign) return;
+    const zone = current.zone === null ? "Europe/Moscow" : await openZone(env, current, current.zone);
+    if (edition.zone !== zone || zone !== env.v3Clock.zone) return;
+    const fields = await protectForecast(env, {
+      telegram_id: id,
+      day,
+      sign,
+      result_text: daily.extended_text.replace("Europe/Moscow", zone) + edition.supplement,
+      source_tags: JSON.stringify({ ...JSON.parse(daily.source_tags), astra3: { version: 1, zone, card: edition.card } })
+    }, current.zodiac);
+    await env.DB.prepare(`INSERT INTO astra_forecast_unlocks(telegram_id,day,sign,locale,price,result_text,engine_version,content_version,number_algorithm_version,source_tags)
+  SELECT ?,?,?,'ru',4,?,?,?,?,? FROM astra_user_policy p JOIN astra_users u USING(telegram_id)
+  LEFT JOIN astra3_zones z USING(telegram_id) WHERE p.telegram_id=? AND p.generation=? AND u.zodiac=? AND z.zone IS ?
+  AND EXISTS(SELECT 1 FROM astra_forecast_daily WHERE sign=? AND day=? AND locale='ru' AND extended_text=? AND source_tags=?)
+  ON CONFLICT(telegram_id,day) DO NOTHING`).bind(
+      id,
+      day,
+      fields.sign,
+      fields.result_text,
+      daily.engine_version,
+      daily.content_version,
+      daily.number_algorithm_version,
+      fields.source_tags,
+      id,
+      current.generation,
+      current.zodiac,
+      current.zone,
+      sign,
+      day,
+      daily.extended_text,
+      daily.source_tags
+    ).run();
+  }
+
   // src/v3/sharing.mjs
   var encoder = new TextEncoder();
   var label = encoder.encode("astra/invite/v3");
@@ -31049,12 +31319,12 @@ ${[
       }
       const answer = /^v:(a|back|ok):([a-f0-9]{24}):(\d{1,2})(?::(\d{1,2}))?$/.exec(route);
       if (answer) {
-        const [, action, token2, ver, n] = answer;
+        const [, action, token3, ver, n] = answer;
         if (!q) return outdated();
-        const d = await user.draft(token2);
+        const d = await user.draft(token3);
         if (action === "ok" && !n) {
           if (d?.kind === "natal" && !enabled(env)) return outdated();
-          const { status, result } = await user.confirm(token2, Number(ver));
+          const { status, result } = await user.confirm(token3, Number(ver));
           if (result) return native(result);
           if (status === "funds") return show("Не хватает пыли", "Списания не было. Вернитесь к анкете после пополнения.", [[btn("Пыль", "dust"), btn("К анкете", "v:resume")]], "self");
           if (status === "storage") return show("Хранилище временно недоступно", "Списания нет. Готовые результаты доступны в досье.", [], "dossier");
@@ -31119,9 +31389,9 @@ ${[
       let row = await host.unlock(env, id, date);
       if (!row) {
         if (date !== day || route === "forecast:repeat" || m?.[1] === "owned" || !host.active(env, day)) return expired();
-        const seal = (await digest(env, ["forecast", user.generation, user.sign, date, user.zone, 4])).slice(0, 20);
-        if (m?.[1] !== "pay" || !q || !matches(m[3], seal))
-          return show("Расширенный прогноз", date + " · " + user.zone + "\n\nЦена за весь выпуск — 4 ✨. Повторное чтение за эту дату бесплатно. В выпуск входят практический разбор, цвет, символ, руна, число дня и Совет Жирного.", [[btn("Подтвердить за 4 ✨", "forecast:pay:" + day + ":" + seal)]], "forecast");
+        const seal2 = (await digest(env, ["forecast", user.generation, user.sign, date, user.zone, 4])).slice(0, 20);
+        if (m?.[1] !== "pay" || !q || !matches(m[3], seal2))
+          return show("Расширенный прогноз", date + " · " + user.zone + "\n\nЦена за весь выпуск — 4 ✨. Повторное чтение за эту дату бесплатно. В выпуск входят практический разбор, цвет, символ, руна, число дня и Совет Жирного.", [[btn("Подтвердить за 4 ✨", "forecast:pay:" + day + ":" + seal2)]], "forecast");
         const card2 = collectible(date, user.generation);
         row = await host.purchase(env, id, user.sign, day, { card: card2, zone: user.zone, supplement: "\n\n" + noteText(card2) + "\n\n" + lunar(date, user.zone) });
         if (!row) return host.insufficient(env, id, 4, "forecast");

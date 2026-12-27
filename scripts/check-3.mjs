@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { schema251, integrity251 } from './build-astra251-schema.mjs';
 import { schema3,appTables3 } from './build-3.mjs';
 import { splitSQL30 } from './lib/sql30-bounds.mjs';
+import {schema34} from './lib/schema34.mjs';
 
 const target = new URL('check_integrity_astra3.sql', import.meta.url);
 const migration = new URL('../migrations/0033_astra3.sql', import.meta.url);
@@ -69,15 +70,18 @@ export function statementBudget3(sql) {
   return { statements: statements.length, max_statement_bytes: maxBytes };
 }
 
-export function integrity3() {
+export function integrity3(vault=false) {
   const baseline = schema251();
   const { full } = schema3();
   let n = 0;
-  const core = integrity251({ ...baseline, objects: full })
+  const core = integrity251({ ...baseline, objects: vault?schema34(full):full })
     .replace("name<>'_cf_KV'",appTables3)
     .replace("SELECT 'schema251/count' check_name", "SELECT 'schema3/count' check_name")
     .replaceAll("SELECT 'schema251/ddl' check_name", () => "SELECT 'schema3/ddl/" + (++n) + "' check_name");
-  const sql = core + checks.map(item => item + ';\n').join('');
+  let sql = core + checks.map(item => item + ';\n').join('');
+  if(vault)sql=sql.replace('length(snapshot) NOT BETWEEN 1 AND 4000','snapshot NOT GLOB \'enc1.*\' OR length(snapshot) NOT BETWEEN 43 AND 24000')
+    .replace('length(CAST(snapshot AS BLOB))>16000','length(CAST(snapshot AS BLOB))>24000')
+    +"SELECT 'v3/vault' check_name, (NOT EXISTS(SELECT 1 FROM astra3_vault WHERE singleton=1)) + (SELECT count(*) FROM astra_users WHERE zodiac IS NOT NULL AND (length(zodiac)<>64 OR zodiac NOT GLOB 'enc1.*')) + (SELECT count(*) FROM astra_broadcast_outbox03 WHERE sign NOT GLOB 'enc1.*') violations;\n";
   statementBudget3(sql);
   return sql;
 }
@@ -86,5 +90,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const sql = integrity3();
   const report = { audit: statementBudget3(sql), migration: statementBudget3(readFileSync(migration,'utf8')) };
   writeFileSync(target, sql);
+  writeFileSync(new URL('check_integrity_astra34.sql',import.meta.url),integrity3(true));
   console.log(JSON.stringify({ ...report, remote_sql: false }));
 }

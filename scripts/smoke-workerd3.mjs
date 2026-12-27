@@ -1,7 +1,9 @@
 // Run from the repository root after installing pinned, offline-test tooling:
 // npm ci --prefix tools/astra25-wrangler-offline --ignore-scripts --no-audit --no-fund
 // node scripts/smoke-workerd3.mjs
+// node scripts/smoke-workerd3.mjs --vault   (empty 0033 -> encrypted 0034)
 // Nothing from the host environment is passed as a Worker binding.
+import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +15,8 @@ import { splitSQL30 } from './lib/sql30-bounds.mjs';
 const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
 const { Miniflare, Response, convertV4MiniflareOptions } = require('miniflare');
 const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
+const vault = process.argv.slice(2).includes('--vault');
+const fields = vault ? await import('../src/v3/payload.mjs') : null;
 const bindings = {
   ASTRA_BOT_TOKEN:'901:OFFLINE_NOT_REAL', ASTRA_TELEGRAM_TEST_MODE:'true',
   ASTRA_ADMIN_KEY:'TEST_ONLY_ADMIN_LOCAL_NOT_A_REAL_KEY_901',
@@ -24,13 +28,15 @@ const bindings = {
   ASTRA_DECK3_ENABLED:'true', ASTRA_ART3_ENABLED:'true',
   ASTRA_NATAL_APPROVED:'SKY1_VALIDATED'
 };
+if (vault) bindings.ASTRA_DATA_KEY = randomBytes(32).toString('hex');
 
 const calls = [];
 let unexpected = 0;
 // Keep SQLite near the bundle to avoid long Windows TEMP paths.
 const scratch = mkdtempSync(file('.smoke3-'));
 const launch = () => new Miniflare({...convertV4MiniflareOptions({
-  host:'127.0.0.1', port:0, modules:true, scriptPath:file('release/ASTRA_3_WORKER.js'),
+  host:'127.0.0.1', port:0, modules:true,
+  scriptPath:file(vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
   compatibilityDate:'2026-11-03', bindings, d1Databases:['DB'],
   ratelimits:{ASTRA_RATE_LIMIT:{namespace_id:'38721402',simple:{limit:40,period:10}}},
   // No network fallback. Only the synthetic bot and test methods are accepted.
@@ -70,6 +76,35 @@ const counts = [];
 // Miniflare creates this internal storage row after the first write. Only
 // accept this exact system schema, never a wildcard or a name-only exemption.
 const metadata = "NOT (name='_cf_METADATA' AND type='table' AND sql='CREATE TABLE _cf_METADATA (\n        key INTEGER PRIMARY KEY,\n        value BLOB\n      )')";
+async function installVault(DB) {
+  const {schema3} = await import('./build-3.mjs');
+  const {transition34,schema34} = await import('./lib/schema34.mjs');
+  const {noPrivateQuestions34} = await import('./lib/questions34.mjs');
+  const {dataPin} = await import('../src/v3/vault.mjs');
+  const {full} = schema3();
+  const {before,after} = transition34(full);
+  const pin = await dataPin(bindings);
+  // Fresh synthetic schema only. There must be no existing profiles to convert.
+  assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_users').first('n'),0);
+  assert.equal(await DB.prepare(noPrivateQuestions34).first('violations'),0);
+  const migration = [
+    ...before.map(s => DB.prepare(s)),
+    DB.prepare('INSERT INTO astra3_vault(singleton,pin) VALUES(1,?)').bind(pin),
+    ...after.map(s => DB.prepare(s))
+  ];
+  await DB.batch(migration);
+  const expected = schema34(full);
+  const actual = (await DB.prepare("SELECT name,type,trim(sql) AS sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND name<>'_cf_KV' AND " + metadata + " ORDER BY name").all()).results;
+  assert.equal(actual.length,expected.length);
+  for (const [i,row] of actual.entries()) {
+    assert.equal(row.name,expected[i].name);
+    assert.equal(row.type,expected[i].type);
+    assert.ok(row.sql === expected[i].sql,'0034 DDL mismatch in ' + row.name);
+  }
+  assert.equal(await DB.prepare('SELECT 1 AS ok FROM astra3_vault WHERE singleton=1 AND pin=?').bind(pin).first('ok'),1);
+  counts.push(migration.length);
+  console.log('Local D1 verified 0034',migration.length,'statements,',actual.length,'objects');
+}
 async function install(DB) {
   // Use SQLite's own parser to split scripts, including trigger bodies. Dispatch
   // the original statements to Miniflare D1 without bypassing D1 restrictions.
@@ -116,6 +151,7 @@ async function install(DB) {
       console.log('Local D1 verified', audit, statements.length);
     }
   }
+  if (vault) await installVault(DB);
   return DB;
 }
 const id = 12;
@@ -144,14 +180,53 @@ function signedButton(label) {
 }
 const choose = label => hook(...signedButton(label));
 const albums = () => calls.filter(c => c.verb === 'sendMediaGroup').map(c => c.body.media);
+function encrypted(value,length) {
+  assert.ok(typeof value === 'string' && /^enc1\.[A-Za-z0-9_-]+$/.test(value),'Missing encrypted field');
+  if (length) assert.equal(value.length,length);
+}
+async function checkForecast(DB,wallet) {
+  const {unlockForecast} = await import('../src/v3/forecast-vault.mjs');
+  const button = (m,label) => {
+    const target=m.reply_markup.inline_keyboard.flat().find(b=>b.text.includes(label));
+    assert.ok(target?.callback_data,'Missing forecast button ' + label);
+    return target.callback_data;
+  };
+  const before = await wallet();
+  const free = await hook('shell:forecast:read');
+  const quote = await hook(button(free,'Подробнее'));
+  const paid = await hook(button(quote,'Подтвердить'));
+  assert.match(paid.text,/Совет Жирного/);
+  assert.equal(await wallet(),before-4);
+  const row = await DB.prepare('SELECT * FROM astra_forecast_unlocks WHERE telegram_id=12').first();
+  encrypted(row.sign,64);
+  encrypted(row.result_text);
+  encrypted(JSON.parse(row.source_tags).vault);
+  const decoded = await unlockForecast(bindings,row);
+  assert.equal(decoded.sign,'aries');
+  assert.match(decoded.result_text,/Совет Жирного/);
+  assert.equal(JSON.parse(decoded.source_tags).astra3.zone,'Asia/Irkutsk');
+  const archive = await hook('shell:v:forecasts:0');
+  assert.equal((await hook(button(archive,'Прогноз ·'))).text,paid.text);
+  assert.equal(await wallet(),before-4);
+  console.log('Local encrypted profile, zone, draft, result, forecast and archive OK');
+}
 
 try {
   await runtime.ready;
   const raw = await fetchLocal('/telegram-webhook',{method:'POST',body:'{}'});
-  assert.ok([401,403].includes(raw.status));
+  if (vault) {
+    // An unauthenticated request must be denied before the key pin lookup.
+    assert.equal(raw.status,403);
+    assert.equal((await fetchLocal('/health')).status,503);
+  } else assert.ok([401,403].includes(raw.status));
   assert.equal(calls.length,0);
   console.log('Local module and HTTP guard OK');
   const DB = await install(await runtime.getD1Database('DB'));
+  if (vault) {
+    const unauthorized = await fetchLocal('/telegram-webhook',{method:'POST',body:'{}'});
+    assert.ok([401,403].includes(unauthorized.status));
+    assert.equal(calls.length,0);
+  }
   const env = {DB,...bindings};
   await configureFence26(env);
   await approveFenceNotice26(env,'bonus-fence-30d-v1',bindings.ASTRA_BONUS_FENCE_NOTICE_ACK);
@@ -165,6 +240,7 @@ try {
   assert.equal(h.status,200);
   assert.equal(status.rate_limit_ready,true);
   assert.equal(status.full_schema_ready,true);
+  if (vault) assert.equal(status.data_vault_ready,true);
   assert.equal(status.stars_shop_enabled,false);
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
@@ -174,7 +250,10 @@ try {
   assert.equal(invite.protect_content,true);
   assert.equal(invite.link_preview_options.is_disabled,true);
   const registration = await DB.prepare('SELECT zodiac,balance FROM astra_users WHERE telegram_id=12').first();
-  assert.equal(registration.zodiac,'aries');
+  if (vault) {
+    encrypted(registration.zodiac,64);
+    assert.equal(await fields.openSign(bindings,{telegram_id:id},registration.zodiac),'aries');
+  } else assert.equal(registration.zodiac,'aries');
   await hook('/start');
   assert.equal(await DB.prepare('SELECT balance FROM astra_users WHERE telegram_id=12').first('balance'),registration.balance);
   // This exercises the older signed-screen transport in workerd itself.
@@ -185,10 +264,28 @@ try {
   assert.ok(calls.some(c => c.verb === 'sendPhoto' && c.body.valid), 'Missing lunar illustration');
   assert.match((await hook('/zone Asia/Irkutsk')).text,/Сохранено/);
   assert.match((await hook('shell:v:moon')).text,/Asia\/Irkutsk/);
+  if (vault) {
+    const row = await DB.prepare('SELECT * FROM astra3_zones WHERE telegram_id=12').first();
+    encrypted(row.zone,128);
+    assert.equal(await fields.openZone(bindings,row,row.zone),'Asia/Irkutsk');
+  }
   assert.match((await hook('shell:v:begin:natal:0')).text,/\/birth/);
+  if (vault) {
+    const row = await DB.prepare('SELECT * FROM astra3_drafts WHERE telegram_id=12').first();
+    encrypted(row.sign,64);
+    assert.equal(await fields.openSign(bindings,row,row.sign),'aries');
+    encrypted(JSON.parse(row.data));
+    assert.ok(JSON.parse(await fields.openData(bindings,row,row.data)));
+  }
   const offer = await hook('/birth 2000-01-01 15:00 55.7558 37.6173 Europe/Moscow');
   const key = offer.reply_markup.inline_keyboard.flat().find(b => b.text.includes('Подтвердить за 55'));
   assert.ok(key);
+  if (vault) {
+    const row = await DB.prepare('SELECT * FROM astra3_drafts WHERE telegram_id=12').first();
+    assert.equal(row.data,'{}');
+    encrypted(row.snapshot);
+    assert.match(await fields.openSnapshot(bindings,row,row.snapshot),/Whole Sign/);
+  }
   assert.match((await hook(key.callback_data)).text,/Не хватает пыли/);
   assert.equal((await DB.prepare('SELECT count(*) AS n FROM astra3_results').first()).n,0);
   // Synthetic local fixture only. Exercise the actual SQL debit and a repeated
@@ -204,6 +301,11 @@ try {
   assert.equal((await hook(key.callback_data)).text,chart.text);
   assert.equal(await wallet(),before - 55);
   assert.equal(await DB.prepare("SELECT count(*) AS n FROM astra_wallet_ledger WHERE reason='v3:natal' AND delta=-55").first('n'),1);
+  if (vault) {
+    const row = await DB.prepare('SELECT * FROM astra3_results WHERE telegram_id=12').first();
+    encrypted(row.snapshot);
+    assert.match(await fields.openSnapshot(bindings,row,row.snapshot),/Whole Sign/);
+  }
   const beforeTarot = await wallet();
   await hook('shell:tarot');
   await choose('Новый вопрос');
@@ -227,6 +329,7 @@ try {
   assert.deepEqual(albums()[1],albums()[0]);
   assert.equal(await wallet(),beforeTarot-saved.price);
   assert.equal(await DB.prepare('SELECT count(*) AS n FROM astra_tarot25_purchases29 WHERE telegram_id=12').first('n'),1);
+  if (vault) await checkForecast(DB,wallet);
   assert.equal(await DB.prepare('SELECT sum(delta) AS n FROM astra_wallet_ledger WHERE telegram_id=12').first('n'),await wallet());
   console.log('Local signed Tarot, media, duplicate confirmation and free history OK');
   assert.equal(unexpected,0);

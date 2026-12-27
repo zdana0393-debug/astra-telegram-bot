@@ -1,4 +1,5 @@
 // Only inspect Telegram's envelope here. Economic operations still check their own proofs.
+import {openZone} from './payload.mjs';
 const enc = new TextEncoder();
 const isId = n => Number.isSafeInteger(n) && n>0 && n<2**52;
 const record = o => o!==null && typeof o==='object' && !Array.isArray(o) &&
@@ -145,7 +146,7 @@ export async function withDay(env,u) {
   const id=u.message?.from?.id??u.callback_query?.from?.id;
   if(!id||u.message?.successful_payment||u.message?.refunded_payment)return env;
   const profile=await env.DB.prepare('SELECT p.generation,z.zone,z.changed_at FROM astra_user_policy p LEFT JOIN astra3_zones z ON z.telegram_id=p.telegram_id AND z.generation=p.generation WHERE p.telegram_id=?').bind(id).first();
-  const zone=profile?.zone||moscow, now=Date.now();
+  const zone=profile?.zone==null?moscow:await openZone(env,{...profile,telegram_id:id},profile.zone), now=Date.now();
   return {...env,v3Clock:{id,zone,day:localDay(zone,now),generation:profile?.generation,changed:profile?.changed_at,updateId:u.update_id}};
 }
 export const today=env=>env.v3Clock?.day||localDay();

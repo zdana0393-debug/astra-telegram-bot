@@ -3,6 +3,7 @@
 import { fenceContext26, syncBonusOwner26 } from '../task01/bonus.mjs';
 import { validDay } from '../forecast/engine.mjs';
 import { resultKeyTag } from './guard.mjs';
+import { sealData, openData, sealSnapshot, openSnapshot, sealZone, openZone, openSign } from './payload.mjs';
 
 const kinds = new Set(['portrait', 'pair', 'natal']);
 const validId = id => typeof id === 'string' && /^[0-9a-f]{24}$/.test(id);
@@ -11,7 +12,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => 
 const draftFields = 'id,kind,version,expires_at,data,sealed,extended,saved,price,correction_of';
 const summaryFields = `id,kind,extended,price,saved,created_at,expires_at,correction_of,
  EXISTS(SELECT 1 FROM astra3_results correction WHERE correction.correction_of=astra3_results.id) AS corrected`;
-const resultFields = summaryFields + ',snapshot,coalesce(replay_id,id) AS save_token';
+const resultFields = summaryFields + ',snapshot,fingerprint,coalesce(replay_id,id) AS save_token';
 const visible = `snapshot IS NOT NULL AND (saved=1 OR expires_at>unixepoch())
  AND EXISTS(SELECT 1 FROM astra_user_policy p WHERE p.telegram_id=astra3_results.telegram_id
   AND p.generation=astra3_results.generation)`;
@@ -27,20 +28,21 @@ function dataJSON(value) {
   return text;
 }
 
-function draftView(row) {
+async function draftView(env, owner, row) {
   if (!row) return null;
   return {
-    id: row.id, kind: row.kind, version: row.version, data: JSON.parse(row.data),
+    id: row.id, kind: row.kind, version: row.version,
+    data: JSON.parse(await openData(env, { ...row, ...owner }, row.data)),
     expires_at: row.expires_at, sealed: !!row.sealed, extended: !!row.extended,
     save: !!row.saved, price: row.price, correctionOf: row.correction_of
   };
 }
 
-function resultView(row) {
+async function resultView(env, owner, row) {
   if (!row) return null;
   return {
     id: row.id, kind: row.kind, extended: !!row.extended, price: row.price,
-    ...(row.snapshot === undefined ? {} : {text:row.snapshot}),
+    ...(row.snapshot === undefined ? {} : {text:await openSnapshot(env,{...row,...owner},row.snapshot)}),
     ...(row.kind==='pair' && !row.saved && row.save_token ? {saveToken:row.save_token} : {}),
     saved: !!row.saved, created_at: row.created_at, expires_at: row.expires_at, correctionOf: row.correction_of,
     corrected: !!row.corrected
@@ -51,11 +53,12 @@ function resultView(row) {
 // quote and its price again before INSERT. The AFTER INSERT trigger debits and
 // records the ledger entry. ON CONFLICT only refreshes a previously paid
 // transient snapshot or promotes it to a saved one. It cannot debit the wallet.
-const confirmSQL = `INSERT INTO astra3_results
+const liveQuote = 'FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<? AND sign=?';
+const confirmSQL = verified => `INSERT INTO astra3_results
  (telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,expires_at,correction_of)
  SELECT telegram_id,generation,id,kind,version,extended,price,fingerprint,snapshot,saved,
         CASE WHEN saved=1 THEN 0 ELSE unixepoch()+86400 END,correction_of
- FROM astra3_quotes WHERE telegram_id=? AND generation=? AND id=? AND version=? AND key_tag=? AND started_update<?
+ ${liveQuote}${verified ? ' AND snapshot=? AND kind=? AND extended=? AND fingerprint=? AND price=? AND saved=? AND correction_of IS ?' : ''}
  ON CONFLICT(generation,kind,fingerprint,extended) DO UPDATE SET
   replay_id=excluded.id,replay_version=excluded.version,
   saved=max(astra3_results.saved,excluded.saved),
@@ -70,15 +73,19 @@ export async function store3(env, telegramId) {
   const clock = env.v3Clock;
   if (clock?.id !== undefined && clock.id !== telegramId) return null;
   const sql = (query, ...args) => env.DB.prepare(query).bind(...args);
-  const account = await sql(`SELECT u.telegram_id AS id,p.generation,u.zodiac AS sign,u.balance,
+  const account = await sql(`SELECT u.telegram_id AS id,p.generation,u.zodiac AS storedSign,u.balance,
       (SELECT soft_cap_bytes FROM astra_tarot30_policy WHERE singleton=1) AS capacity,
-      coalesce(z.zone,'Europe/Moscow') AS zone
+      z.zone AS storedZone
     FROM astra_users u JOIN astra_user_policy p USING(telegram_id)
     LEFT JOIN astra3_zones z ON z.telegram_id=u.telegram_id AND z.generation=p.generation
     WHERE u.telegram_id=? AND u.zodiac IS NOT NULL`, telegramId).first();
   if (!account || (clock?.id !== undefined && clock.generation !== account.generation)) return null;
-  const { capacity, ...profile } = account;
-  const { id, generation, sign } = profile;
+  const { capacity, storedSign, storedZone, ...profile } = account;
+  const { id, generation } = profile;
+  const owner = {telegram_id:id,generation};
+  profile.sign = await openSign(env,owner,storedSign);
+  profile.zone = storedZone === null ? 'Europe/Moscow' : await openZone(env,owner,storedZone);
+  let previousZone = storedZone;
   const owned = (query, ...args) => sql(query, id, generation, ...args);
   const writeOne = async statement => (await statement.all()).results[0] ?? null;
   // Telegram update_id is ordered within this 30-minute draft. Check it in
@@ -105,29 +112,31 @@ export async function store3(env, telegramId) {
     if (!kinds.has(kind)) throw Error('ASTRA3_KIND');
     if (!await canGrow()) return null;
     const token = newId();
+    const encoded = await sealData(env,{...owner,id:token,kind,version:0},dataJSON(data));
     const row = await writeOne(owned(`INSERT INTO astra3_drafts
       (telegram_id,generation,sign,id,kind,data,started_update,version,expires_at)
       VALUES(?,?,?,?,?,?,?,0,unixepoch()+1800)
       ON CONFLICT(telegram_id) DO UPDATE SET sign=excluded.sign,id=excluded.id,kind=excluded.kind,
        data=excluded.data,started_update=excluded.started_update,version=0,expires_at=excluded.expires_at,sealed=0,extended=0,saved=0,
        price=0,fingerprint=NULL,snapshot=NULL,correction_of=NULL,key_tag=NULL
-      RETURNING ` + draftFields, sign, token, kind, dataJSON(data), currentUpdate()));
-    return draftView(row);
+      RETURNING ` + draftFields, storedSign, token, kind, encoded, currentUpdate()));
+    return draftView(env,owner,row);
   }
 
   async function draft(token = null) {
     if (token !== null && !validId(token)) return null;
-    return draftView(await owned('SELECT ' + draftFields + ` FROM astra3_drafts
+    return draftView(env,owner,await owned('SELECT ' + draftFields + ` FROM astra3_drafts
       WHERE telegram_id=? AND generation=? AND sign=? AND (id=? OR ? IS NULL)
-       AND expires_at>unixepoch() AND started_update<?`, sign, token, token, currentUpdate()).first());
+       AND expires_at>unixepoch() AND started_update<?`, storedSign, token, token, currentUpdate()).first());
   }
 
   async function edit(current, data) {
-    if (!validId(current?.id) || !validVersion(current.version) || current.sealed) return null;
-    return draftView(await writeOne(sql(`UPDATE astra3_drafts SET data=?,version=version+1
-      WHERE telegram_id=? AND generation=? AND sign=? AND id=? AND version=? AND sealed=0
+    if (!validId(current?.id) || !validVersion(current.version) || current.version>=63 || current.sealed || !kinds.has(current.kind)) return null;
+    const encoded = await sealData(env,{...owner,id:current.id,kind:current.kind,version:current.version+1},dataJSON(data));
+    return draftView(env,owner,await writeOne(sql(`UPDATE astra3_drafts SET data=?,version=version+1
+      WHERE telegram_id=? AND generation=? AND sign=? AND id=? AND version=? AND kind=? AND sealed=0
        AND expires_at>unixepoch() AND version<63 AND started_update<? RETURNING ` + draftFields,
-      dataJSON(data), id, generation, sign, current.id, current.version, currentUpdate())));
+      encoded, id, generation, storedSign, current.id, current.version, current.kind, currentUpdate())));
   }
 
   async function cancel(token) {
@@ -158,14 +167,15 @@ export async function store3(env, telegramId) {
       if (current.kind === 'natal') price = 55;
       if (current.kind === 'pair') price = extended ? (prior.some(r => r.price === 14) ? 8 : 22) : (prior.length ? 0 : 14);
     }
+    const snapshot = await sealSnapshot(env,{...owner,kind:current.kind,extended,fingerprint},text);
     const row = await writeOne(sql(`UPDATE astra3_drafts SET data='{}',version=version+1,sealed=1,
       price=?,extended=?,saved=?,fingerprint=?,snapshot=?,correction_of=?,key_tag=?
       WHERE telegram_id=? AND generation=? AND sign=? AND id=? AND version=? AND kind=?
        AND NOT EXISTS(SELECT 1 FROM astra3_result_key WHERE tag<>?)
        AND expires_at>unixepoch() AND version<64 AND sealed=0 AND started_update<? RETURNING ` + draftFields,
-      price, Number(extended), Number(current.kind !== 'pair' || save), fingerprint, text, correctionOf, tag,
-      id, generation, sign, current.id, current.version, current.kind, tag, currentUpdate()));
-    return draftView(row);
+      price, Number(extended), Number(current.kind !== 'pair' || save), fingerprint, snapshot, correctionOf, tag,
+      id, generation, storedSign, current.id, current.version, current.kind, tag, currentUpdate()));
+    return draftView(env,owner,row);
   }
 
   async function confirm(token, version) {
@@ -175,12 +185,25 @@ export async function store3(env, telegramId) {
       const prior = await owned('SELECT ' + resultFields + ` FROM astra3_results
         WHERE telegram_id=? AND generation=? AND ((id=? AND version=?) OR (replay_id=? AND replay_version=?))
         AND ` + visible, token, version, token, version).first();
-      return prior ? { status: 'repeat', result: resultView(prior) } : { status: fallback };
+      return prior ? { status: 'repeat', result: await resultView(env,owner,prior) } : { status: fallback };
     };
     if (!await canGrow()) return replay('storage');
     try {
-      const row = await writeOne(owned(confirmSQL, token, version, await resultKeyTag(env), currentUpdate()));
-      if (row) return { status: row.id === token ? 'ok' : 'repeat', result: resultView(row) };
+      const args = [token, version, await resultKeyTag(env), currentUpdate(), storedSign];
+      const verify = env.ASTRA_DATA_KEY !== undefined;
+      if (verify) {
+        // Authenticate before debit, then compare the same bytes and terms in
+        // the INSERT. A replacement, cancellation or expiry loses the race.
+        const q = await owned('SELECT snapshot,kind,extended,fingerprint,price,saved,correction_of ' + liveQuote, ...args).first();
+        if (!q) return replay('stale');
+        try {
+          const plain = await openSnapshot(env,{...q,...owner},q.snapshot);
+          if (!plain?.trim() || plain.length>4000 || plain.includes('\0')) return {status:'storage'};
+        } catch { return {status:'storage'}; }
+        args.push(q.snapshot,q.kind,q.extended,q.fingerprint,q.price,q.saved,q.correction_of);
+      }
+      const row = await writeOne(owned(confirmSQL(verify), ...args));
+      if (row) return { status: row.id === token ? 'ok' : 'repeat', result: await resultView(env,owner,row) };
     } catch (error) {
       const msg = String(error?.message || '');
       if (msg.includes('ASTRA3_FUNDS')) return { status: 'funds' };
@@ -203,7 +226,7 @@ export async function store3(env, telegramId) {
 
   async function result(token, summaryOnly = false) {
     if (!validId(token)) return null;
-    return resultView(await owned('SELECT ' + (summaryOnly ? summaryFields : resultFields) + ` FROM astra3_results
+    return resultView(env,owner,await owned('SELECT ' + (summaryOnly ? summaryFields : resultFields) + ` FROM astra3_results
       WHERE telegram_id=? AND generation=? AND id=? AND ` + visible, token).first());
   }
 
@@ -230,10 +253,12 @@ export async function store3(env, telegramId) {
       zone = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
     } catch { return false; }
     if (zone === profile.zone) return false;
+    const encoded = await sealZone(env,owner,zone);
     const wrote = await owned(`INSERT INTO astra3_zones(telegram_id,generation,zone) VALUES(?,?,?)
       ON CONFLICT(telegram_id) DO UPDATE SET zone=excluded.zone,changed_at=unixepoch()
-       WHERE astra3_zones.generation=excluded.generation AND astra3_zones.zone<>excluded.zone
-       AND astra3_zones.changed_at+604800<=unixepoch()`, zone).run();
+       WHERE astra3_zones.generation=excluded.generation AND astra3_zones.zone IS ?
+       AND astra3_zones.changed_at+604800<=unixepoch()`, encoded, previousZone).run();
+    if (wrote.meta.changes === 1) { previousZone = encoded; profile.zone = zone; }
     return wrote.meta.changes === 1;
   }
 

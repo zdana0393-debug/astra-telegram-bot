@@ -12,7 +12,7 @@ export function secretInText3(text){
   return /\b\d{7,15}:[\w-]{32,64}\b/.test(text)||
     /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/.test(text)||
     /\b(?:gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[A-Za-z0-9_]{55,})\b/.test(text)||
-    /(?:oauth_token|refresh_token|CLOUDFLARE_API_TOKEN|ASTRA_(?:WEBHOOK_SECRET|ADMIN_KEY|BONUS_FENCE_KEY|BOT_TOKEN|RESULT_KEY))["']?\s*[:=]\s*["'](?!TEST_|SYNTHETIC_)[A-Za-z0-9_+/.=-]{32,}["']/.test(text)||
+    /(?:oauth_token|refresh_token|CLOUDFLARE_API_TOKEN|ASTRA_(?:WEBHOOK_SECRET|ADMIN_KEY|BONUS_FENCE_KEY|BOT_TOKEN|RESULT_KEY|DATA_KEY))["']?\s*[:=]\s*["'](?!TEST_|SYNTHETIC_)[A-Za-z0-9_+/.=-]{32,}["']/.test(text)||
     /"file_id"\s*:\s*"(?:AgAC|BQAC|BAAC)[A-Za-z0-9_-]{40,}"/.test(text)||
     /^INSERT INTO ["`\[]?astra_(?:users|wallet_ledger|payment_orders|notification_consent28)["`\]]?\s+VALUES\s*\(\s*['"]?\d{7,}/im.test(text);
 }
@@ -61,6 +61,9 @@ export function security3(){
   }
   const manifest=json('release/ASTRA_3_MANIFEST.json');
   releasePolicy3(fs.readFileSync(join(root,'release/ASTRA_3_WORKER.js')),manifest);
+  const vault=fs.readFileSync(join(root,'release/ASTRA_3_VAULT.js'));
+  releasePolicy3(vault,json('release/ASTRA_3_VAULT.json'));
+  ensure(vault.includes('Astra3.correctKey(env)')&&vault.includes('data_vault_ready:true'),'VAULT_BUILD');
   ensure(manifest.migration_sha256===sha(fs.readFileSync(join(root,'migrations/0033_astra3.sql'))),'MIGRATION_DIGEST');
   return files.length;
 }

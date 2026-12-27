@@ -6,6 +6,8 @@ import {artInfo,artFile} from './art.mjs';
 import {plates3} from './plates.mjs';
 import {today,digest,matches} from './guard.mjs';
 export * from './guard.mjs';
+export {openSign,sealSign} from './payload.mjs';
+export {buyForecast,unlockForecast,correctKey} from './forecast-vault.mjs';
 export * from './sharing.mjs';
 export {sendDeck3} from './deck.mjs';
 export {cleanup3};
