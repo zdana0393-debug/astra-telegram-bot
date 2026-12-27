@@ -3,7 +3,7 @@ import {boostSchedule35} from './boost35.mjs';
 // The award carries the user's accepted local day. A delayed settlement
 // must not change its Thursday–Sunday rate or use the server clock.
 // The base from 0026 remains 1 for manual daily and 2 for automatic daily.
-const extra36 = `CASE
+export const extra36 = `CASE
  WHEN a.kind IN('legacy_initial','invitee') THEN 1
  WHEN a.kind='initial' THEN 2
  WHEN a.kind IN('first3','weekly') THEN 3

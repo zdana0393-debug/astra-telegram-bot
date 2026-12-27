@@ -2,6 +2,8 @@
 
 Telegram-бот на Cloudflare Workers и D1. В этой ветке собраны прогноз дня, Луна, Таро, личные анкеты, натальная карта, коллекция и экономика пыли.
 
+**[Ежедневный подарок 5–6 ✨ · схема 0037](docs/ASTRA_3_ECONOMY.md)** · [Worker 0037](release/ASTRA_3_DAILY.js) · [Контрольные суммы](release/ASTRA_3_DAILY.json). Устанавливается поверх 0036. Сумма видна в «Баланс и бонусы» → «Подарок дня».
+
 **[Подарки, новые пакеты Stars и цены · схема 0036](docs/ASTRA_3_ECONOMY.md)** · [Worker 0036](release/ASTRA_3_REWARDS.js) · [Контрольные суммы](release/ASTRA_3_REWARDS.json). Устанавливается поверх 0035. Клавиатуру можно обновить командой `/start`.
 
 [Предыдущая схема 0035](docs/ASTRA_3_ECONOMY.md#переход-с-0034-на-0035) · [Worker 0035](release/ASTRA_3_FRIENDLY.js) · [Контрольные суммы](release/ASTRA_3_FRIENDLY.json). Обновляет только 0034.

@@ -9,11 +9,11 @@ const supplemental = row => `(${row}.idempotency_key GLOB 'boost35:*' OR ${row}.
 const linked = row => `(${supplemental(row)} OR ${row}.idempotency_key GLOB 'grant26:*')`;
 // Keep 0035 byte-identical. Later schedules can reuse the exact posting and
 // debt protections. Only the offline audit accepts a historical amount.
-export function boostSchedule35(extra,credit,includeOld=false) {
+export function boostSchedule35(extra,credit,includeOld=false,prior=[]) {
 const match = (row,historical=false) => `a.award_id=substr(${row}.idempotency_key,9)
  AND ${row}.idempotency_key='boost35:'||a.award_id AND ${row}.operation_id IS NULL
  AND ${row}.telegram_id=a.telegram_id AND ${row}.reason='reward:boost35:'||a.kind
- AND ${row}.delta>0 AND ${row}.delta${historical ? ` IN(${extra35},${extra})` : '='+extra}
+ AND ${row}.delta>0 AND ${row}.delta${historical ? ` IN(${[extra35,...prior,extra].join(',')})` : '='+extra}
  AND a.award_id='grant26:'||a.generation||':'||a.kind||':'||a.reference
  AND a.subject_generation=a.generation AND a.generation=p.generation`;
 

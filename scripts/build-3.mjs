@@ -41,7 +41,8 @@ export function schema3(){
     return {full,extra};
   }finally{db.close();}
 }
-export async function build3({vault=false,friendly=false,generous=false}={}){
+export async function build3({vault=false,friendly=false,generous=false,daily=false}={}){
+  if(daily&&!generous)throw Error('REWARDS_REQUIRED');
   if(generous&&!friendly)throw Error('FRIENDLY_REQUIRED');
   if(friendly&&!vault)throw Error('ENCRYPTION_REQUIRED');
   const base=await build251(),patch=await buildWebhook251();
@@ -63,7 +64,8 @@ export async function build3({vault=false,friendly=false,generous=false}={}){
   once(registryLiteral251(code).text,'null');
   once("const VERSION = 'ASTRA-2.5.1-stars-admin-webhook';","const VERSION = 'ASTRA-3.0.0-rc.1';");
   const baseSchema=friendly?(await import('./lib/schema35.mjs')).schema35(schema34(full)):vault?schema34(full):full;
-  const newer=generous?(await import('./lib/schema36.mjs')).schema36(baseSchema):baseSchema;
+  const rewards=generous?(await import('./lib/schema36.mjs')).schema36(baseSchema):baseSchema;
+  const newer=daily?(await import('./lib/schema37.mjs')).schema37(rewards):rewards;
   const delta=newer.filter(o=>!full.some(b=>b.name===o.name&&b.sql===o.sql)||extra.some(e=>e.name===o.name));
   const replaced=delta.filter(o=>!o.name.startsWith('astra3_')).map(o=>o.name);
   const filter=vault?'.filter(o=>!'+JSON.stringify(replaced)+'.includes(o.name))':'';
@@ -178,6 +180,12 @@ export async function build3({vault=false,friendly=false,generous=false}={}){
       once("if(row.delivery==='sent'&&!explicit)return{state:'sent',http:0};",
            "if(row.last_code===429&&row.not_before>Math.floor(Date.now()/1000)&&!explicit)return{state:row.delivery,http:0,rateLimited:true}; if(row.delivery==='sent'&&!explicit)return{state:'sent',http:0};");
     }
+  }
+  if(daily){
+    const {rewardsUI37}=await import('./lib/rewards-ui37.mjs');
+    code=rewardsUI37(code);
+    once('encrypted 0036 |','encrypted 0037 |');
+    once('reward_revision:36,','reward_revision:37,');
   }
   const stats={version:'3.0.0-rc.1',schema_objects:newer.length,base:base.package_sha256,
     worker_sha256:sha(code),migration_sha256:sha(read('migrations/0033_astra3.sql')),bytes:Buffer.byteLength(code),

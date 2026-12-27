@@ -15,7 +15,8 @@ import { splitSQL30 } from './lib/sql30-bounds.mjs';
 const require = createRequire(new URL('../tools/astra25-wrangler-offline/package.json', import.meta.url));
 const { Miniflare, Response, convertV4MiniflareOptions } = require('miniflare');
 const file = path => fileURLToPath(new URL('../' + path, import.meta.url));
-const generous=process.argv.slice(2).includes('--rewards');
+const daily=process.argv.slice(2).includes('--daily');
+const generous=daily||process.argv.slice(2).includes('--rewards');
 const friendly=generous||process.argv.slice(2).includes('--friendly');
 const vault = friendly||process.argv.slice(2).includes('--vault');
 const chartCost=generous?43:friendly?49:55;
@@ -44,7 +45,7 @@ let unexpected = 0;
 const scratch = mkdtempSync(file('.smoke3-'));
 const launch = () => new Miniflare({...convertV4MiniflareOptions({
   host:'127.0.0.1', port:0, modules:true,
-  scriptPath:file(generous?'release/ASTRA_3_REWARDS.js':friendly?'release/ASTRA_3_FRIENDLY.js':vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
+  scriptPath:file(daily?'release/ASTRA_3_DAILY.js':generous?'release/ASTRA_3_REWARDS.js':friendly?'release/ASTRA_3_FRIENDLY.js':vault ? 'release/ASTRA_3_VAULT.js' : 'release/ASTRA_3_WORKER.js'),
   compatibilityDate:'2026-11-03', bindings, d1Databases:['DB'],
   ratelimits:{ASTRA_RATE_LIMIT:{namespace_id:'38721402',simple:{limit:40,period:10}}},
   // No network fallback. Only the synthetic bot and test methods are accepted.
@@ -177,6 +178,13 @@ async function install(DB) {
       for(const s of sql('scripts/check_integrity_astra35.sql'))assert.equal((await DB.prepare(s).first()).violations,0);
       await install('migrations/0036_rewards.sql');
       console.log('Encrypted D1 0036 rollback and reinstall verified');
+      if(daily){
+        await install('migrations/0037_daily.sql');
+        await install('release/ASTRA_3_ROLLBACK_0037.sql');
+        for(const s of sql('scripts/check_integrity_astra36.sql'))assert.equal((await DB.prepare(s).first()).violations,0);
+        await install('migrations/0037_daily.sql');
+        console.log('Encrypted D1 0037 rollback and reinstall verified');
+      }
     }
   }
   return DB;
@@ -304,7 +312,7 @@ try {
   assert.equal(status.full_schema_ready,true);
   if (vault) assert.equal(status.data_vault_ready,true);
   if (friendly) assert.equal(status.friendly_economy,true);
-  if (generous) assert.equal(status.reward_revision,36);
+  if (generous) assert.equal(status.reward_revision,daily?37:36);
   assert.equal(status.stars_shop_enabled,simulatedStars);
   assert.equal(status.broadcast_delivery_allowed,false);
   await hook('/start');
@@ -316,7 +324,7 @@ try {
     await hook('shell:gift');
     const award=await DB.prepare("SELECT day FROM astra_bonus_awards26 WHERE telegram_id=12 AND kind='legacy_daily'").first();
     const raised=generous&&[0,4,5,6].includes(new Date(award.day+'T12:00:00Z').getUTCDay());
-    const total=raised?6:5;
+    const total=(raised?6:5)+(daily?3:0);
     assert.equal(await balance(),total);
     const menu=await hook('/start');
     assert.equal(menu.reply_markup.keyboard.flat().length,8);
@@ -413,12 +421,13 @@ try {
   if (vault) await checkForecast(DB,wallet);
   if(simulatedStars)await verifyStars36(DB,wallet);
   if(friendly){
-    const checks=splitSQL30(readFileSync(file(generous?'scripts/check_integrity_astra36.sql':'scripts/check_integrity_astra35.sql'),'utf8'));
+    const revision=daily?37:generous?36:35;
+    const checks=splitSQL30(readFileSync(file('scripts/check_integrity_astra'+revision+'.sql'),'utf8'));
     for (const sql of checks) {
       const row=await DB.prepare(sql).first();
       assert.equal(row?.violations,0,row?.check_name);
     }
-    console.log(generous?'Verified 0036 after purchases':'Verified 0035 after purchases',checks.length);
+    console.log('Verified 00'+revision+' after purchases',checks.length);
   }
   assert.equal(await DB.prepare('SELECT sum(delta) AS n FROM astra_wallet_ledger WHERE telegram_id=12').first('n'),await wallet());
   console.log('Local signed Tarot, media, duplicate confirmation and free history OK');

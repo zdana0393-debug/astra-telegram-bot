@@ -78,6 +78,13 @@ export function security3(){
     rewards.schema===36&&rewards.source_schema===35,'REWARDS_BUILD');
   for(const [field,path] of [['migration','migrations/0036_rewards.sql'],['rollback','release/ASTRA_3_ROLLBACK_0036.sql'],['audit','scripts/check_integrity_astra36.sql']])
     ensure(rewards[field+'_sha256']===sha(fs.readFileSync(join(root,path))),'REWARDS_DIGEST');
+  const daily=json('release/ASTRA_3_DAILY.json');
+  const dailyCode=fs.readFileSync(join(root,'release/ASTRA_3_DAILY.js'));
+  releasePolicy3(dailyCode,daily);
+  ensure(dailyCode.includes('Astra3.correctKey(env)')&&dailyCode.includes('friendly_economy:true,reward_revision:37,')&&
+    daily.schema===37&&daily.source_schema===36,'DAILY_BUILD');
+  for(const [field,path] of [['migration','migrations/0037_daily.sql'],['rollback','release/ASTRA_3_ROLLBACK_0037.sql'],['audit','scripts/check_integrity_astra37.sql']])
+    ensure(daily[field+'_sha256']===sha(fs.readFileSync(join(root,path))),'DAILY_DIGEST');
   return files.length;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
