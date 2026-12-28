@@ -1,3 +1,4 @@
+import {fixtureFolders} from './astra251/private-fixture.mjs';
 import{test}from'node:test';import assert from'node:assert/strict';import fs from'node:fs';import{DatabaseSync}from'node:sqlite';
 import{cleanInstall25}from'../scripts/build-astra25-clean.mjs';import{validateDatabase25}from'../scripts/lib/astra25-upgrade07.mjs';import{typedState07}from'../scripts/lib/astra25-compact07.mjs';
 import{verifyExport251,restoreFailure251}from'../scripts/rehearse-astra251-export.mjs';
@@ -11,7 +12,7 @@ test('active mode still requires completed catalogue migration',()=>{const db=se
 test('active mode rejects a missing catalogue singleton',()=>{const db=setup();try{mutateFixtureData251(db,'astra_tarot25_runtime29','DELETE FROM astra_tarot25_runtime29');assert.throws(()=>validateDatabase25(db,12,{closed:false}),e=>e.code==='TAROT29_AUDIT_FAILED'&&e.details.check==='catalogue_state');}finally{db.close();}});
 test('active backup still rejects modified exact trigger definition',()=>{const db=setup();try{const row=db.prepare("SELECT name FROM sqlite_master WHERE type='trigger'AND tbl_name='astra_tarot25_prices29'LIMIT 1").get();db.exec('DROP TRIGGER "'+row.name+'"');assert.throws(()=>validateDatabase25(db,12,{closed:false}),e=>e.code==='TAROT29_AUDIT_FAILED'&&/^schema31\/[0-9]+$/.test(e.details.check));}finally{db.close();}});
 test('safe failure report preserves STOP and exact audit name without private records',()=>{
- const dir=fs.mkdtempSync('/tmp/astra251-active-diagnostic-'),file=dir+'/input.sql',out=dir+'/result';fs.mkdirSync(out,{mode:0o700});
+ const {dir,output:out,input:file}=fixtureFolders();
  try{
   fs.writeFileSync(file,exportFixture251({active:true,mutate:db=>mutateFixtureData251(db,'astra_tarot25_prices29',"UPDATE astra_tarot25_prices29 SET price=8 WHERE spread_id='basic-3'")}),{mode:0o600});
   let failure;try{verifyExport251(file,out);}catch(e){failure=e;}assert.ok(failure);

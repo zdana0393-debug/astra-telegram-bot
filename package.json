@@ -1,0 +1,23 @@
+{
+  "name": "astra-worker",
+  "version": "3.0.0-rc.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-3.mjs && node scripts/check-3.mjs && node scripts/build-35.mjs && node scripts/build-36.mjs && node scripts/build-37.mjs && node scripts/security-3.mjs",
+    "test:daily": "node scripts/smoke-workerd3.mjs --daily",
+    "test:rewards": "node scripts/smoke-workerd3.mjs --rewards",
+    "test:friendly": "node scripts/smoke-workerd3.mjs --friendly",
+    "test": "node --test --test-concurrency=2 tests/v3/*.test.mjs",
+    "test:base": "node src/03_LOCAL_TEST.mjs && node --test --test-concurrency=2 tests/astra251*.test.mjs",
+    "test:workerd": "node scripts/smoke-workerd3.mjs",
+    "check:security": "node scripts/security-3.mjs",
+    "audit:deps": "npm audit --package-lock-only --ignore-scripts && npm audit --prefix tools/astra25-wrangler-offline --package-lock-only --ignore-scripts"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "engines": {
+    "node": ">=24.10"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "version": "3.0.0-rc.1",
+  "schema_objects": 383,
+  "base": "579ec8472ad06bfed86f0acc973585c393262122fa7e2840865a3a76d01ad803",
+  "worker_sha256": "f95a68c8da9a47d83381db2cb4a1b2388b8830bfe758f02d2522a32f20cb912b",
+  "migration_sha256": "dfb4cf5211607cef5f1eb137923424db8b65ad969ee7fd090a63a528a6e5b587",
+  "bytes": 5320077,
+  "gzip_bytes": 1925618,
+  "schema": 36,
+  "source_schema": 35,
+  "rollback_sha256": "0c12f06c74dc40add680bf6339a3eba26ba2058400ddf32c674b8aedf3f66913",
+  "audit_sha256": "1e1f842fa9ad162f238880ca6fa1abad3b0c3f7164c9791d9a5fabf66e2c32e3"
+}
